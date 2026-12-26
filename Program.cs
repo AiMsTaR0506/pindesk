@@ -15,8 +15,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("桌面钉板")]
 [assembly: System.Reflection.AssemblyProduct("桌面钉板")]
-[assembly: System.Reflection.AssemblyVersion("4.5.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.5.0")]
+[assembly: System.Reflection.AssemblyVersion("4.6.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.6.0")]
 
 namespace PinDesk
 {
@@ -1214,7 +1214,8 @@ namespace PinDesk
         public Color Fill = Color.White;
         public Color FillHot = Color.FromArgb(243, 243, 246);
         public Color FillDown = Color.FromArgb(231, 231, 236);
-        public Color Edge = Color.FromArgb(214, 214, 220);
+        public Color Edge = Color.FromArgb(0, 0, 0, 0);   // 默认不描边，描边在浅底上会显成一圈黑线
+        public bool SelectStyle;                          // 下拉选择用的样式：文字靠左 + 右侧小箭头
         bool hot, down;
 
         public Nob()
@@ -1257,8 +1258,69 @@ namespace PinDesk
                 }
             }
             Color tc = Enabled ? ForeColor : Color.FromArgb(160, 160, 165);
-            TextRenderer.DrawText(g, Text, Font, rc, tc,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            if (SelectStyle)
+            {
+                TextRenderer.DrawText(g, Text, Font,
+                    new Rectangle(10, 0, Math.Max(1, rc.Width - 32), rc.Height), tc,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                TextRenderer.DrawText(g, "⌄", Font,
+                    new Rectangle(rc.Width - 24, 1, 16, rc.Height), Color.FromArgb(150, 150, 155),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+            else
+            {
+                TextRenderer.DrawText(g, Text, Font, rc, tc,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+        }
+    }
+
+    /// <summary>自绘复选框：圆角小方块 + 对勾，默认不带系统黑框。</summary>
+    class Chk : CheckBox
+    {
+        public Chk()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Font = new Font("Microsoft YaHei UI", 9f);
+            ForeColor = UI.Text;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (Parent != null)
+                using (SolidBrush bg = new SolidBrush(Parent.BackColor)) g.FillRectangle(bg, ClientRectangle);
+
+            Rectangle box = new Rectangle(1, (Height - 16) / 2, 16, 16);
+            using (GraphicsPath p = UI.Round(box, 4))
+            {
+                using (SolidBrush b = new SolidBrush(Checked ? UI.Blue : Color.White)) g.FillPath(b, p);
+                if (!Checked)
+                {
+                    using (Pen pen = new Pen(Color.FromArgb(196, 196, 202), 1.4f)) g.DrawPath(pen, p);
+                }
+            }
+            if (Checked)
+            {
+                using (Pen pen = new Pen(Color.White, 2f))
+                {
+                    pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                    pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                    g.DrawLines(pen, new Point[]
+                    {
+                        new Point(box.Left + 4, box.Top + 8),
+                        new Point(box.Left + 7, box.Top + 11),
+                        new Point(box.Left + 12, box.Top + 5)
+                    });
+                }
+            }
+            Color tc = Enabled ? ForeColor : Color.FromArgb(160, 160, 165);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(box.Right + 7, 0, Math.Max(1, Width - box.Right - 7), Height),
+                tc, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
     }
 
@@ -1747,6 +1809,41 @@ namespace PinDesk
         }
     }
 
+    /// <summary>下拉菜单的配色，跟着面板的浅色调走。</summary>
+    class PickColors : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return Color.White; } }
+        public override Color ImageMarginGradientBegin { get { return Color.White; } }
+        public override Color ImageMarginGradientMiddle { get { return Color.White; } }
+        public override Color ImageMarginGradientEnd { get { return Color.White; } }
+        public override Color MenuItemSelected { get { return Color.FromArgb(229, 241, 255); } }
+        public override Color MenuItemSelectedGradientBegin { get { return Color.FromArgb(229, 241, 255); } }
+        public override Color MenuItemSelectedGradientEnd { get { return Color.FromArgb(229, 241, 255); } }
+        public override Color MenuItemBorder { get { return Color.FromArgb(229, 241, 255); } }
+        public override Color MenuBorder { get { return Color.FromArgb(226, 226, 230); } }
+    }
+
+    /// <summary>圆角白底输入框底托：不描边，避免出现一圈黑线。</summary>
+    class Field : Control
+    {
+        public Field()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.White;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (Parent != null)
+                using (SolidBrush bg = new SolidBrush(Parent.BackColor)) g.FillRectangle(bg, ClientRectangle);
+            using (GraphicsPath p = UI.Round(new Rectangle(0, 0, Width - 1, Height - 1), 8))
+            using (SolidBrush b = new SolidBrush(Color.White)) g.FillPath(b, p);
+        }
+    }
+
     /// <summary>自绘轻确认框：无系统标题栏、无提示音，只有两个圆角按钮。</summary>
     class Ask : Form
     {
@@ -1842,6 +1939,7 @@ namespace PinDesk
         bool reallyExit;
         bool balloonShown;
         Label sub;                        // 标题下面那行小字，兼作提示条
+        Nob PickColor, PickFont;          // 代理字色 / 字体两个下拉框的自绘按钮
         System.Windows.Forms.Timer toast;
         string subDefault = "";
 
@@ -1984,11 +2082,15 @@ namespace PinDesk
             Controls.Add(lw);
 
             TxtW = new TextBox();
-            TxtW.SetBounds(52, 406, 64, 26);
-            TxtW.BorderStyle = BorderStyle.FixedSingle;
-            TxtW.BackColor = UI.Card;
+            TxtW.BorderStyle = BorderStyle.None;      // 去掉系统那圈黑边，外面套一个圆角白托
+            TxtW.BackColor = Color.White;
             TxtW.ForeColor = UI.Text;
-            Controls.Add(TxtW);
+            TxtW.Font = new Font("Microsoft YaHei UI", 9.5f);
+            TxtW.SetBounds(7, 5, 50, 18);
+            Field fldW = new Field();
+            fldW.SetBounds(52, 406, 64, 26);
+            fldW.Controls.Add(TxtW);
+            Controls.Add(fldW);
 
             Nob b7 = new Nob();
             b7.Text = "应用";
@@ -2008,12 +2110,11 @@ namespace PinDesk
             b9.Click += delegate { if (ExitApp != null) ExitApp(this, EventArgs.Empty); };
             Controls.Add(b9);
 
-            CbTrans = new CheckBox();
+            CbTrans = new Chk();                     // 自绘圆角复选框，替掉系统那个黑方框
             CbTrans.Text = "透明底（透出壁纸）";
             CbTrans.ForeColor = UI.Text;
-            CbTrans.BackColor = UI.Bg;
-            CbTrans.FlatStyle = FlatStyle.System;
-            CbTrans.SetBounds(14, 447, 172, 24);
+            CbTrans.BackColor = Color.Transparent;
+            CbTrans.SetBounds(14, 445, 172, 26);
             CbTrans.CheckedChanged += delegate { if (!syncing && NoteStyleChanged != null) NoteStyleChanged(this, EventArgs.Empty); };
             Controls.Add(CbTrans);
 
@@ -2046,6 +2147,9 @@ namespace PinDesk
                 if (NoteStyleChanged != null) NoteStyleChanged(this, EventArgs.Empty);
             };
             Controls.Add(CbColor);
+            CbColor.Visible = false;                 // 真正的下拉框藏起来，只留数据，界面用自绘按钮代替
+            PickColor = MakePick(CbColor, 186, 444, 126, 26);
+            CbColor.SelectedIndexChanged += delegate { RefreshPicks(); };
 
             Label lf = new Label();
             lf.Text = "字体";
@@ -2061,6 +2165,9 @@ namespace PinDesk
             CbFont.SetBounds(50, 478, 132, 26);
             CbFont.SelectedIndexChanged += delegate { if (!syncing && NoteStyleChanged != null) NoteStyleChanged(this, EventArgs.Empty); };
             Controls.Add(CbFont);
+            CbFont.Visible = false;
+            PickFont = MakePick(CbFont, 50, 478, 132, 26);
+            CbFont.SelectedIndexChanged += delegate { RefreshPicks(); };
 
             BtnBg = new Nob();
             BtnBg.Text = "底色";
@@ -2090,6 +2197,9 @@ namespace PinDesk
                 if (NoteStyleChanged != null) NoteStyleChanged(this, EventArgs.Empty);
             };
             Controls.Add(BtnBgReset);
+
+            PickColor.Text = CbColor.Text;
+            PickFont.Text = (CbFont.SelectedItem as string) ?? "";
 
             Label tip = new Label();
             tip.Text = "关闭或最小化只收进右下角托盘，双击托盘图标恢复。\r\n绿色圆点切换面板置顶；检查更新会比对 GitHub 上的最新版本。";
@@ -2269,6 +2379,47 @@ namespace PinDesk
             }
             catch { }
             syncing = false;
+            RefreshPicks();
+        }
+
+        /// <summary>把隐藏的下拉框包成一个自绘圆角按钮，点开是菜单，避免系统下拉框那圈黑边。</summary>
+        Nob MakePick(ComboBox cb, int x, int y, int w, int h)
+        {
+            Nob b = new Nob();
+            b.SelectStyle = true;
+            b.Radius = 8;
+            b.Font = new Font("Microsoft YaHei UI", 9f);
+            b.SetBounds(x, y, w, h);
+            b.Click += delegate
+            {
+                if (!b.Enabled) return;
+                ContextMenuStrip m = new ContextMenuStrip();
+                m.Font = new Font("Microsoft YaHei UI", 9.5f);
+                m.ShowImageMargin = false;
+                m.BackColor = Color.White;
+                m.Renderer = new ToolStripProfessionalRenderer(new PickColors());
+                for (int i = 0; i < cb.Items.Count; i++)
+                {
+                    int idx = i;
+                    ToolStripMenuItem mi = new ToolStripMenuItem(cb.Items[i].ToString());
+                    mi.ForeColor = UI.Text;
+                    mi.Checked = (cb.SelectedIndex == idx);
+                    mi.Click += delegate { cb.SelectedIndex = idx; };
+                    m.Items.Add(mi);
+                }
+                m.Show(b, new Point(0, b.Height - 4));
+            };
+            Controls.Add(b);
+            return b;
+        }
+
+        void RefreshPicks()
+        {
+            if (PickColor == null || PickFont == null) return;
+            PickColor.Text = CbColor.SelectedIndex >= 0 ? CbColor.Text : "字色";
+            PickColor.Enabled = CbColor.Enabled;
+            PickFont.Text = (CbFont.SelectedItem as string) ?? "";
+            PickFont.Enabled = CbFont.Enabled;
         }
 
         /// <summary>标题下面那行小字临时变提示，几秒后自动恢复。不弹窗、不响、不挡操作。</summary>
