@@ -13,6 +13,11 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyTitle("桌面钉板")]
+[assembly: System.Reflection.AssemblyProduct("桌面钉板")]
+[assembly: System.Reflection.AssemblyVersion("4.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.1.0.0")]
+
 namespace PinDesk
 {
     static class Native
@@ -1244,17 +1249,60 @@ namespace PinDesk
         }
     }
 
-    /// <summary>自动升级：比对 GitHub Releases 的最新 tag，下载新 exe，替换自身并重启。</summary>
+    /// <summary>
+    /// 自动升级：照「知鸟学习助手」那套做的。
+    /// 1) 版本号取自程序集 AssemblyVersion，不再手写在常量里；
+    /// 2) 按 Release 附件的固定资产名精确匹配，并拿 size 校验，防止下到半截或下到源码包；
+    /// 3) 下载走「curl 直连 → 国内镜像 → HttpClient」多通道，速度低于阈值自动换道（GitHub 资产会 302 到 Azure，国内直连基本断流）；
+    /// 4) 先写 .part，校验字节数合格才改名；
+    /// 5) 替换用「自身改名成 .exe.old → 复制新文件 → 启动新进程」，失败回滚，bat 只作为改名失败时的兜底。
+    /// </summary>
     static class Updater
     {
-        public const string Ver = "4.1";
         const string Owner = "AiMsTaR0506";
         const string Repo = "pindesk";
+        public const string AssetName = "桌面钉板.exe";
+
+        /// <summary>国内可用加速镜像，按顺序回退。</summary>
+        static readonly string[] Mirrors = new string[]
+        {
+            "https://ghproxy.net/",
+            "https://gh-proxy.com/",
+            "https://ghfast.top/"
+        };
+
+        public static Version Current
+        {
+            get
+            {
+                try
+                {
+                    Version v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+                    if (v != null && v.Major > 0)
+                        return new Version(v.Major, v.Minor, v.Build < 0 ? 0 : v.Build);
+                }
+                catch { }
+                return new Version(4, 1, 0);
+            }
+        }
+
+        /// <summary>界面上显示的版本号。</summary>
+        public static string Ver
+        {
+            get
+            {
+                Version v = Current;
+                return v.Build > 0 ? v.Major + "." + v.Minor + "." + v.Build : v.Major + "." + v.Minor;
+            }
+        }
 
         public static string LatestTag = "";
         public static string LatestExeUrl = "";
         public static string LatestPage = "";
+        public static long LatestSize = 0;
+        public static string LatestNotes = "";
         public static bool NoRelease = false;
+        public static bool NoAsset = false;
 
         public static string ReleasesUrl
         {
@@ -1275,26 +1323,31 @@ namespace PinDesk
         {
             err = "";
             NoRelease = false;
+            NoAsset = false;
             LatestTag = "";
             LatestExeUrl = "";
             LatestPage = "";
+            LatestSize = 0;
+            LatestNotes = "";
             try
             {
                 Prep();
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ApiUrl);
                 req.UserAgent = "pindesk-updater";
                 req.Accept = "application/vnd.github+json";
-                req.Timeout = 10000;
-                req.ReadWriteTimeout = 10000;
+                req.Timeout = 15000;
+                req.ReadWriteTimeout = 15000;
+                string json;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 using (Stream st = resp.GetResponseStream())
                 using (StreamReader rd = new StreamReader(st, Encoding.UTF8))
-                {
-                    string json = rd.ReadToEnd();
-                    LatestTag = StrValue(json, "tag_name");
-                    LatestPage = StrValue(json, "html_url");
-                    LatestExeUrl = ExeValue(json);
-                }
+                    json = rd.ReadToEnd();
+
+                LatestTag = StrValue(json, "tag_name");
+                LatestPage = StrValue(json, "html_url");
+                LatestNotes = StrValue(json, "body");
+                ParseAsset(json, out LatestExeUrl, out LatestSize);
+                if (LatestExeUrl.Length == 0) NoAsset = true;
                 return true;
             }
             catch (WebException wex)
@@ -1311,9 +1364,47 @@ namespace PinDesk
             catch (Exception ex) { err = ex.Message; return false; }
         }
 
+        /// <summary>在 assets 数组里找名字正好等于 AssetName 的那个附件（找不到再退而求其次取第一个 .exe）。</summary>
+        static void ParseAsset(string json, out string url, out long size)
+        {
+            url = "";
+            size = 0;
+            string key = "\"browser_download_url\":\"";
+            string firstExe = "";
+            long firstExeSize = 0;
+            int i = 0;
+            while (true)
+            {
+                i = json.IndexOf(key, i, StringComparison.Ordinal);
+                if (i < 0) break;
+                int s = i + key.Length;
+                int e = json.IndexOf('"', s);
+                if (e < 0) break;
+                string u = json.Substring(s, e - s);
+                int next = json.IndexOf(key, e, StringComparison.Ordinal);
+                string chunk = next < 0 ? json.Substring(e) : json.Substring(e, next - e);
+                string nm = StrValue(chunk, "name");
+                long sz = LongValue(chunk, "size");
+                if (string.Equals(nm, AssetName, StringComparison.OrdinalIgnoreCase))
+                {
+                    url = u;
+                    size = sz;
+                    return;
+                }
+                if (firstExe.Length == 0 && u.ToLower().EndsWith(".exe"))
+                {
+                    firstExe = u;
+                    firstExeSize = sz;
+                }
+                i = next < 0 ? json.Length : next;
+            }
+            url = firstExe;
+            size = firstExeSize;
+        }
+
         static string StrValue(string json, string key)
         {
-            int i = json.IndexOf("\"" + key + "\"");
+            int i = json.IndexOf("\"" + key + "\"", StringComparison.Ordinal);
             if (i < 0) return "";
             int c = json.IndexOf(':', i);
             if (c < 0) return "";
@@ -1324,114 +1415,222 @@ namespace PinDesk
             return json.Substring(q1 + 1, q2 - q1 - 1);
         }
 
-        static string ExeValue(string json)
+        static long LongValue(string json, string key)
         {
-            string key = "\"browser_download_url\"";
-            string fallback = "";
-            int i = 0;
-            while (true)
-            {
-                i = json.IndexOf(key, i);
-                if (i < 0) break;
-                int c = json.IndexOf(':', i);
-                if (c < 0) break;
-                int q1 = json.IndexOf('"', c + 1);
-                if (q1 < 0) break;
-                int q2 = json.IndexOf('"', q1 + 1);
-                if (q2 < 0) break;
-                string u = json.Substring(q1 + 1, q2 - q1 - 1);
-                if (u.ToLower().EndsWith(".exe")) return u;
-                if (fallback == "") fallback = u;
-                i = q2;
-            }
-            return fallback;
+            int i = json.IndexOf("\"" + key + "\"", StringComparison.Ordinal);
+            if (i < 0) return 0;
+            int c = json.IndexOf(':', i);
+            if (c < 0) return 0;
+            int p = c + 1;
+            while (p < json.Length && (json[p] == ' ' || json[p] == '\t')) p++;
+            int s = p;
+            while (p < json.Length && json[p] >= '0' && json[p] <= '9') p++;
+            long v;
+            if (p > s && long.TryParse(json.Substring(s, p - s), out v)) return v;
+            return 0;
         }
 
         public static bool IsNewer(string tag, string cur)
         {
-            int[] a = Nums(tag);
-            int[] b = Nums(cur);
-            int n = Math.Max(a.Length, b.Length);
-            for (int i = 0; i < n; i++)
-            {
-                int x = i < a.Length ? a[i] : 0;
-                int y = i < b.Length ? b[i] : 0;
-                if (x > y) return true;
-                if (x < y) return false;
-            }
-            return false;
+            Version a = ParseVer(tag);
+            Version b = ParseVer(cur);
+            if (a == null || b == null) return false;
+            return a > b;
         }
 
-        static int[] Nums(string s)
+        static Version ParseVer(string s)
         {
-            List<int> list = new List<int>();
-            string cur = "";
-            foreach (char ch in s)
-            {
-                if (ch >= '0' && ch <= '9') cur += ch;
-                else if (cur.Length > 0) { list.Add(int.Parse(cur)); cur = ""; }
-            }
-            if (cur.Length > 0) list.Add(int.Parse(cur));
-            return list.ToArray();
+            if (s == null) return null;
+            s = s.Trim().TrimStart('v', 'V');
+            Version v;
+            if (Version.TryParse(s, out v)) return v;
+            return null;
         }
 
         public static string TempExe
         {
             get
             {
-                string name = "桌面钉板_" + (LatestTag == "" ? "new" : LatestTag) + ".exe";
+                string name = "pindesk_" + (LatestTag == "" ? "new" : LatestTag.TrimStart('v', 'V')) + ".exe";
                 return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pindesk_update", name);
             }
         }
 
+        /// <summary>多通道下载到 dest，返回是否成功（字节数要和 Release 里记的一致）。</summary>
         public static bool Download(string url, string dest)
+        {
+            string part = dest + ".part";
+            try
+            {
+                string dir = System.IO.Path.GetDirectoryName(dest);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            }
+            catch { }
+            try { if (File.Exists(part)) File.Delete(part); } catch { }
+
+            List<string[]> tries = new List<string[]>();
+            tries.Add(new string[] { "GitHub直连", url, "60" });
+            foreach (string m in Mirrors)
+            {
+                string host = m.Replace("https://", "").TrimEnd('/');
+                tries.Add(new string[] { host, m + url, "16" });
+            }
+
+            foreach (string[] t in tries)
+            {
+                try { if (File.Exists(part)) File.Delete(part); } catch { }
+                int minKb = 16;
+                int.TryParse(t[2], out minKb);
+                if (TryCurl(t[1], part, minKb))
+                {
+                    try
+                    {
+                        if (File.Exists(dest)) File.Delete(dest);
+                        File.Move(part, dest);
+                        return true;
+                    }
+                    catch { }
+                }
+            }
+
+            try { if (File.Exists(part)) File.Delete(part); } catch { }
+            if (TryHttp(url, part))
+            {
+                try
+                {
+                    if (File.Exists(dest)) File.Delete(dest);
+                    File.Move(part, dest);
+                    return true;
+                }
+                catch { }
+            }
+            try { if (File.Exists(part)) File.Delete(part); } catch { }
+            return false;
+        }
+
+        static bool SizeOk(string part)
+        {
+            try
+            {
+                long len = new FileInfo(part).Length;
+                if (LatestSize > 0) return len == LatestSize;
+                return len > 1024;
+            }
+            catch { return false; }
+        }
+
+        static bool TryCurl(string url, string part, int minKb)
+        {
+            try
+            {
+                string args = "-L --retry 1 --retry-delay 2 --connect-timeout 15 --max-time 1800 "
+                    + "--speed-limit " + (minKb * 1024) + " --speed-time 20 -sS -o \"" + part + "\" \"" + url + "\"";
+                ProcessStartInfo psi = new ProcessStartInfo("curl.exe", args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return false;
+                    if (!p.WaitForExit(1800000)) { try { p.Kill(); } catch { } return false; }
+                    if (p.ExitCode != 0) return false;
+                }
+                return SizeOk(part);
+            }
+            catch { return false; }
+        }
+
+        static bool TryHttp(string url, string part)
         {
             try
             {
                 Prep();
-                string dir = System.IO.Path.GetDirectoryName(dest);
-                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.UserAgent = "pindesk-updater";
-                req.Timeout = 30000;
-                req.ReadWriteTimeout = 30000;
+                req.Timeout = 60000;
+                req.ReadWriteTimeout = 60000;
+                req.AllowAutoRedirect = true;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 using (Stream st = resp.GetResponseStream())
-                using (FileStream fs = new FileStream(dest, FileMode.Create, FileAccess.Write))
+                using (FileStream fs = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 81920))
                 {
                     byte[] buf = new byte[81920];
                     int n;
                     while ((n = st.Read(buf, 0, buf.Length)) > 0) fs.Write(buf, 0, n);
                 }
-                return new FileInfo(dest).Length > 1024;
+                return SizeOk(part);
             }
             catch { return false; }
         }
 
-        /// <summary>把自己改名备份 → 新文件放到原路径 → 启动新版本。中途失败会回滚。</summary>
+        /// <summary>自身改名备份 → 新文件放回原路径 → 启动新版本。中途失败回滚；改名失败才用 bat 兜底。</summary>
         public static bool InstallAndRestart(string newExe, out string err)
         {
             err = "";
             string self = Application.ExecutablePath;
             string bak = self + ".old";
+            string dir = System.IO.Path.GetDirectoryName(self);
+
             try { if (File.Exists(bak)) File.Delete(bak); } catch { }
-            try { File.Move(self, bak); }
-            catch (Exception ex) { err = "无法重命名当前程序：" + ex.Message; return false; }
-            try { File.Copy(newExe, self, true); }
-            catch (Exception ex)
+
+            bool renamed = false;
+            try { File.Move(self, bak); renamed = true; }
+            catch { }
+
+            if (renamed)
             {
-                try { File.Move(bak, self); } catch { }
-                err = "写入新版本失败：" + ex.Message;
-                return false;
+                try { File.Copy(newExe, self, true); }
+                catch (Exception ex)
+                {
+                    try { if (File.Exists(self)) File.Delete(self); } catch { }
+                    try { File.Move(bak, self); } catch { }
+                    err = "写入新版本失败：" + ex.Message;
+                    return false;
+                }
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo(self);
+                    psi.WorkingDirectory = dir;
+                    Process.Start(psi);
+                }
+                catch (Exception ex)
+                {
+                    err = "新版本已就位但启动失败，手动双击程序即可：" + ex.Message;
+                }
+                return true;
             }
+
+            // 兜底：改名被占（极少见），交给 bat 等我退出后再换
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo(self);
-                psi.WorkingDirectory = System.IO.Path.GetDirectoryName(self);
+                string staged = System.IO.Path.Combine(dir, "update.new.exe");
+                File.Copy(newExe, staged, true);
+                string bat = System.IO.Path.Combine(dir, "apply-update.bat");
+                string[] lines = new string[]
+                {
+                    "@echo off",
+                    "chcp 65001 >nul",
+                    "cd /d \"%~dp0\"",
+                    ":wait",
+                    "tasklist /fi \"imagename eq " + AssetName + "\" 2>nul | find /i \"" + AssetName + "\" >nul",
+                    "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)",
+                    "if exist \"" + AssetName + "\" copy /y \"" + AssetName + "\" \"" + AssetName + ".old\" >nul 2>nul",
+                    "move /y \"update.new.exe\" \"" + AssetName + "\" >nul 2>nul",
+                    "start \"\" \"" + AssetName + "\"",
+                    "del \"%~f0\" >nul 2>nul"
+                };
+                File.WriteAllText(bat, string.Join("\r\n", lines) + "\r\n", new UTF8Encoding(false));
+                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c \"" + bat + "\"");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WorkingDirectory = dir;
                 Process.Start(psi);
+                return true;
             }
-            catch (Exception ex) { err = "新版本启动失败：" + ex.Message; }
-            return true;
+            catch (Exception ex)
+            {
+                err = "替换失败：" + ex.Message;
+                return false;
+            }
         }
     }
 
@@ -1990,9 +2189,13 @@ namespace PinDesk
                 {
                     if (!silent)
                     {
-                        string msg = Updater.NoRelease
-                            ? "GitHub 上还没有发布版本。\r\n先在仓库的 Releases 里发布一个 v" + Updater.Ver + "（附上 exe），自动升级才有东西可拉。"
-                            : "已经是最新版本 v" + Updater.Ver;
+                        string msg;
+                        if (Updater.NoRelease)
+                            msg = "GitHub 上还没有发布版本。\r\n先在仓库 Releases 里发一个 v" + Updater.Ver + "（附上 " + Updater.AssetName + "），自动升级才有东西可拉。";
+                        else if (Updater.NoAsset)
+                            msg = "最新版本是 " + Updater.LatestTag + "，但这个 Release 里没有 " + Updater.AssetName + " 附件，升不了。";
+                        else
+                            msg = "已经是最新版本 v" + Updater.Ver;
                         Panel.BeginInvoke((MethodInvoker)delegate
                         {
                             MessageBox.Show(Panel, msg, "桌面钉板",
@@ -2004,10 +2207,13 @@ namespace PinDesk
 
                 string tag = Updater.LatestTag;
                 string url = Updater.LatestExeUrl;
+                string note = Updater.LatestNotes == null ? "" : Updater.LatestNotes.Trim();
+                if (note.Length > 300) note = note.Substring(0, 300) + "…";
                 Panel.BeginInvoke((MethodInvoker)delegate
                 {
-                    DialogResult dr = MessageBox.Show(Panel,
-                        "发现新版本 " + tag + "，当前 v" + Updater.Ver + "。\r\n现在下载并更新？程序会自动重启。",
+                    string body = "发现新版本 " + tag + "，当前 v" + Updater.Ver + "。\r\n现在下载并更新？程序会自动重启。";
+                    if (note.Length > 0) body += "\r\n\r\n更新说明：\r\n" + note;
+                    DialogResult dr = MessageBox.Show(Panel, body,
                         "桌面钉板", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                     if (dr != DialogResult.Yes)
                     {
