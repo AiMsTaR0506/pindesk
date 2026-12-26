@@ -15,8 +15,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("桌面钉板")]
 [assembly: System.Reflection.AssemblyProduct("桌面钉板")]
-[assembly: System.Reflection.AssemblyVersion("4.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.4.0")]
+[assembly: System.Reflection.AssemblyVersion("4.5.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.5.0")]
 
 namespace PinDesk
 {
@@ -574,7 +574,9 @@ namespace PinDesk
             if (ink != null) inkH = (int)Math.Round(inkW * (double)ink.Height / ink.Width);
 
             int h = (int)Math.Ceiling(pad + textH + (inkH > 0 ? 8 + inkH : 0) + pad);
-            h = Math.Max(h, 96);
+            // 高度跟着内容走：一行就一行高，两行就两行高；空便签留一条能抓住的窄条
+            if (textH <= 0 && inkH <= 0) h = 42;
+            h = Math.Max(h, 42);
             // 手动拖过高度就按用户的来，内容超出的部分裁掉（便签本来就是"贴一张纸"）
             if (it.Height > 0) h = Math.Max(60, it.Height);
             if (inkH > 0)
@@ -1046,10 +1048,26 @@ namespace PinDesk
             catch { txt.Font = new Font("Microsoft YaHei UI", 14f); }
             txt.Text = text;
             txt.SetBounds(8, 116, 500, 194);
+            // 输入法在“英文标点/半角”状态下按 \ 出来的是反斜杠，中文句子里直接当顿号用
+            txt.KeyPress += delegate(object s3, KeyPressEventArgs e3)
+            {
+                if (e3.KeyChar != '\\') return;
+                int p3 = Math.Min(txt.SelectionStart, txt.Text.Length);
+                char prev = ' ';
+                for (int i3 = p3 - 1; i3 >= 0; i3--)
+                {
+                    if (!char.IsWhiteSpace(txt.Text[i3])) { prev = txt.Text[i3]; break; }
+                }
+                if (prev >= 0x3400 && prev <= 0x9FFF)
+                {
+                    e3.Handled = true;
+                    txt.SelectedText = "、";
+                }
+            };
             Controls.Add(txt);
 
             Label tip = new Label();
-            tip.Text = "上面打字，下面这块用鼠标手写，两部分都会出现在桌面便签上。";
+            tip.Text = "上面打字，下面手写，两块都会出现在桌面便签上（顿号按 \\ 键）。";
             tip.ForeColor = Color.Gray;
             tip.SetBounds(8, 314, 500, 18);
             Controls.Add(tip);
@@ -1729,6 +1747,82 @@ namespace PinDesk
         }
     }
 
+    /// <summary>自绘轻确认框：无系统标题栏、无提示音，只有两个圆角按钮。</summary>
+    class Ask : Form
+    {
+        bool ok;
+
+        Ask(string title, string body, string okText)
+        {
+            Text = "桌面钉板";
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(372, 176);
+            BackColor = UI.Bg;
+            Font = new Font("Microsoft YaHei UI", 9.5f);
+            ShowInTaskbar = false;
+            TopMost = true;
+            DoubleBuffered = true;
+            KeyPreview = true;
+
+            Label t = new Label();
+            t.Text = title;
+            t.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);
+            t.ForeColor = UI.Text;
+            t.BackColor = Color.Transparent;
+            t.SetBounds(24, 22, 324, 26);
+            Controls.Add(t);
+
+            Label b = new Label();
+            b.Text = body;
+            b.ForeColor = UI.Dim;
+            b.BackColor = Color.Transparent;
+            b.SetBounds(24, 54, 324, 44);
+            Controls.Add(b);
+
+            Nob no = new Nob();
+            no.Text = "取消";
+            no.SetBounds(24, 112, 150, 40);
+            no.Click += delegate { Close(); };
+            Controls.Add(no);
+
+            Nob yes = new Nob();
+            yes.Text = okText;
+            yes.Fill = UI.Red;
+            yes.FillHot = Color.FromArgb(255, 79, 68);
+            yes.FillDown = Color.FromArgb(214, 40, 30);
+            yes.Edge = Color.FromArgb(0, 0, 0, 0);
+            yes.ForeColor = Color.White;
+            yes.SetBounds(198, 112, 150, 40);
+            yes.Click += delegate { ok = true; Close(); };
+            Controls.Add(yes);
+
+            Paint += delegate(object s, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath p = UI.Round(new Rectangle(0, 0, Width - 1, Height - 1), 14))
+                using (Pen pen = new Pen(UI.Line)) e.Graphics.DrawPath(pen, p);
+            };
+            try { Region = new Region(UI.Round(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height), 14)); }
+            catch { }
+
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) Close();
+                if (e.KeyCode == Keys.Enter) { ok = true; Close(); }
+            };
+        }
+
+        public static bool Confirm(string title, string body)
+        {
+            using (Ask a = new Ask(title, body, "确定"))
+            {
+                a.ShowDialog();
+                return a.ok;
+            }
+        }
+    }
+
     class PanelForm : Form
     {
         public ListBox Lst;
@@ -1747,6 +1841,9 @@ namespace PinDesk
         ContextMenuStrip trayMenu;
         bool reallyExit;
         bool balloonShown;
+        Label sub;                        // 标题下面那行小字，兼作提示条
+        System.Windows.Forms.Timer toast;
+        string subDefault = "";
 
         public PanelForm()
         {
@@ -1798,14 +1895,15 @@ namespace PinDesk
             t.MouseDown += DragWindow;
             bar.Controls.Add(t);
 
-            Label s = new Label();
-            s.Text = "双击桌面钉窗即可编辑 · v" + Updater.Ver;
-            s.ForeColor = UI.Dim;
-            s.BackColor = Color.Transparent;
-            s.Font = new Font("Microsoft YaHei UI", 8f);
-            s.SetBounds(86, 32, 300, 18);
-            s.MouseDown += DragWindow;
-            bar.Controls.Add(s);
+            sub = new Label();
+            sub.Text = "双击桌面钉窗即可编辑 · v" + Updater.Ver;
+            subDefault = sub.Text;
+            sub.ForeColor = UI.Dim;
+            sub.BackColor = Color.Transparent;
+            sub.Font = new Font("Microsoft YaHei UI", 8f);
+            sub.SetBounds(86, 32, 330, 18);
+            sub.MouseDown += DragWindow;
+            bar.Controls.Add(sub);
 
             Panel card = new Panel();
             card.SetBounds(14, 64, 400, 200);
@@ -2171,6 +2269,29 @@ namespace PinDesk
             }
             catch { }
             syncing = false;
+        }
+
+        /// <summary>标题下面那行小字临时变提示，几秒后自动恢复。不弹窗、不响、不挡操作。</summary>
+        public void Toast(string msg, int ms)
+        {
+            if (sub == null) return;
+            if (string.IsNullOrEmpty(subDefault)) subDefault = sub.Text;
+            sub.Text = msg;
+            sub.ForeColor = Color.FromArgb(0, 110, 230);
+            if (toast == null)
+            {
+                toast = new System.Windows.Forms.Timer();
+                toast.Interval = ms > 0 ? ms : 3500;
+                toast.Tick += delegate
+                {
+                    toast.Stop();
+                    sub.Text = subDefault;
+                    sub.ForeColor = UI.Dim;
+                };
+            }
+            toast.Stop();
+            toast.Interval = ms > 0 ? ms : 3500;
+            toast.Start();
         }
 
         public void Refill()
@@ -2718,7 +2839,7 @@ namespace PinDesk
         void EditSelected()
         {
             Item it = SelItem;
-            if (it == null) { MessageBox.Show("先在列表里选一项。", "桌面钉板"); return; }
+            if (it == null) { if (Panel != null) Panel.Toast("先在列表里选一项", 2500); return; }
             OpenEditor(it);
         }
 
@@ -2741,6 +2862,7 @@ namespace PinDesk
                         it.FontName = ed.ResultFontName;
                         it.FontSize = ed.ResultFontSize;
                         it.BgColor = ed.ResultBgColor;
+                        it.Height = 0;   // 改完内容就让高度重新贴合文字，不再留一大块空白
                         it.Save();
                         ReRender(it);
                         if (it.Locked) Pin(it);
@@ -2753,26 +2875,27 @@ namespace PinDesk
             string target = (it.Type == "image") ? it.SrcFile : it.Path;
             try
             {
-                if (!File.Exists(target)) { MessageBox.Show("原文件已移动或删除。", "桌面钉板"); return; }
+                if (!File.Exists(target)) { if (Panel != null) Panel.Toast("原文件已移动或删除", 3000); return; }
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true });
             }
-            catch (Exception ex) { MessageBox.Show(ex.Message, "桌面钉板"); }
+            catch (Exception ex) { if (Panel != null) Panel.Toast("打不开：" + ex.Message, 4000); }
         }
 
         void ToggleLockSelected()
         {
             Item it = SelItem;
-            if (it == null) { MessageBox.Show("先在列表里选一项。", "桌面钉板"); return; }
+            if (it == null) { if (Panel != null) Panel.Toast("先在列表里选一项", 2500); return; }
             if (it.Locked)
             {
                 Unpin(it);
-                MessageBox.Show("已解锁：拖动它调整位置，调好后点“移动/锁定”再锁回桌面。", "桌面钉板");
+                if (Panel != null) Panel.Toast("已解锁：现在能拖动它，也能拖四条边、四个角改大小", 4000);
             }
             else
             {
                 it.X = it.Win.Left;
                 it.Y = it.Win.Top;
                 Pin(it);
+                if (Panel != null) Panel.Toast("已锁定：位置和大小都固定住了", 3000);
             }
         }
 
@@ -2808,7 +2931,7 @@ namespace PinDesk
         {
             Item it = SelItem;
             if (it == null) return;
-            if (MessageBox.Show("删除这条钉窗？", "桌面钉板", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+            if (!Ask.Confirm("删除这条钉窗？", "删除后，便签里的文字和手写就一起没了。")) return;
             try { if (it.Win != null) it.Win.Close(); } catch { }
             Items.Remove(it);
             try { if (Directory.Exists(it.Dir)) Directory.Delete(it.Dir, true); } catch { }
