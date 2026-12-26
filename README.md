@@ -4,11 +4,17 @@
 
 单文件 C# WinForms 实现（`Program.cs` 一个文件即可编译，无需 NuGet、无需 Visual Studio）。
 
+**v4.1**：界面改成 macOS 风格（无边框圆角窗口 + 红黄绿交通灯 + 圆角按钮），并加了 GitHub Releases 自动升级。
+
 ![截图](docs/screenshot.jpg)
 
 便签可以做出这种「文字直接浮在壁纸上」的透明效果：
 
 ![透明底便签](docs/transparent.jpg)
+
+v4.1 的苹果风格控制面板：
+
+![苹果风格面板](docs/panel-apple.jpg)
 
 ## 功能
 
@@ -24,7 +30,9 @@
 | 透明底便签 | 从壁纸按坐标裁一块当底色，文字直接浮在壁纸上（桌面层窗口不能设 `Opacity<1`，这是等效实现） |
 | 字体 / 字号 | 系统全部字体可选，12 / 14 / 16 / 20 / 24 号，随便签保存 |
 | 颜色自由 | 字色、底色都能取色器任选；深底自动配白字浅边，浅底自动配黑字灰边 |
-| 缩到托盘 | 点关闭或最小化只收进右下角托盘，双击图标恢复，右键退出 |
+| 缩到托盘 | 红/黄圆点或最小化只收进右下角托盘，双击图标恢复，右键退出 |
+| 苹果风面板 | 无边框圆角窗口、`ReleaseCapture + WM_NCLBUTTONDOWN` 拖动、自绘圆角按钮、`CS_DROPSHADOW` |
+| 自动升级 | 比对 GitHub Releases 最新 tag，下载新 exe 就地替换自身并重启，失败自动回滚 |
 
 ## 环境要求
 
@@ -48,7 +56,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /codepage:65001 
 
 ## 使用
 
-运行 `桌面钉板.exe`，右侧控制面板：
+运行 `桌面钉板.exe`，弹出控制面板：
 
 - **新建便签（可写可画）** —— 用鼠标手写、键盘打字
 - **钉图片** —— 选图片文件
@@ -57,8 +65,25 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /codepage:65001 
 - **移动 / 锁定** —— 切换是否可拖动
 - **宽度** —— 改选中钉窗的宽度并重新排版
 - **透明底 / 字色 / 字体 / 底色** —— 改选中便签的样式，立即生效
+- **检查更新** —— 手动比对 GitHub 上的最新版本
 
-双击桌面上的便签即可重新编辑；点面板关闭按钮只是收进托盘。
+双击桌面上的便签即可重新编辑；点面板左上角红点只是收进托盘。
+
+## 自动升级
+
+启动 4 秒后静默查一次，也可手动点「检查更新」：
+
+```
+GET https://api.github.com/repos/AiMsTaR0506/pindesk/releases/latest
+```
+
+有新版 → 下载 `browser_download_url` 里以 `.exe` 结尾的附件 → 把正在运行的旧 exe 改名
+`*.exe.old` → 新文件复制到原路径 → `Process.Start` 重启。
+
+不用 `.bat` 中转（中文路径在 bat 里容易乱码），靠的是「运行中的 exe 允许被重命名」这一点。
+
+> 只有发过 **Release 并挂上 exe 附件** 才能升，光推源码不够。
+> 体积代价：55296 → 68608 字节，**+13312 字节（13 KB，约 +24%）**，只用 System.Net，无第三方依赖。
 
 ## 数据位置
 
@@ -76,6 +101,9 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /codepage:65001 
 - 不要把宿主 `WorkerW` 做 `ShowWindow` / `SetWindowPos` 提权，会导致桌面图标全部消失。
 - 顶层穿透窗口定时回位扛不住「显示桌面」，DWM 在显示桌面态不渲染这类窗口。
 - 退出前必须先 `NotifyIcon.Visible = false`，否则托盘残留一个僵尸图标。
+- 无边框窗口拖动别手写 `mouseMove` 累加坐标（会跳），用 `ReleaseCapture()` + `SendMessage(WM_NCLBUTTONDOWN, HTCAPTION)`，由系统接管。
+- 圆角窗口用 `CreateParams` 加 `CS_DROPSHADOW` 会掉阴影，改用 `Region = GraphicsPath` 裁圆角 + 自绘描边；编辑态要把 `Region` 还原成矩形，否则红框被裁。
+- 自升级别开 `cmd /c` 起 `bat` 换文件：中文路径 + 杀进程时序都容易翻车。直接改名自身 → 复制新文件 → 启动，失败再改回来。
 
 ## 许可
 

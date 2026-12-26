@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -103,6 +105,10 @@ namespace PinDesk
             string path, IntPtr pbc, ref Guid riid);
         [DllImport("gdi32.dll")]
         public static extern bool DeleteObject(IntPtr hObject);
+        [DllImport("user32.dll")]
+        public static extern bool ReleaseCapture();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -586,14 +592,14 @@ namespace PinDesk
                 {
                     g.Clear(bgCol);
                     double bgLum = Wall.Lum(bgCol);
-                    using (GraphicsPath path = Round(new Rectangle(0, 0, w - 1, h - 1), 10))
+                    using (GraphicsPath path = Round(new Rectangle(0, 0, w - 1, h - 1), 14))
                     {
                         using (SolidBrush b = new SolidBrush(bgCol)) g.FillPath(b, path);
-                        Color border = bgLum < 128 ? Color.FromArgb(70, 255, 255, 255) : Color.FromArgb(214, 214, 214);
+                        Color border = bgLum < 128 ? Color.FromArgb(70, 255, 255, 255) : Color.FromArgb(229, 229, 231);
                         using (Pen p = new Pen(border)) g.DrawPath(p, path);
                     }
                     if (it.TextColor != 0) textCol = Color.FromArgb(it.TextColor);
-                    else textCol = bgLum < 132 ? Color.FromArgb(245, 245, 245) : Color.FromArgb(34, 34, 34);
+                    else textCol = bgLum < 132 ? Color.FromArgb(245, 245, 247) : Color.FromArgb(29, 29, 31);
                 }
 
                 if (textH > 0)
@@ -750,7 +756,24 @@ namespace PinDesk
             }
             It.Rendered = b;
             Pic.Image = b;
-            if (b != null) Bounds = new Rectangle(It.X, It.Y, b.Width, b.Height);
+            if (b != null)
+            {
+                Bounds = new Rectangle(It.X, It.Y, b.Width, b.Height);
+                ApplyRegion(It.Type == "note" ? 14 : 10);
+            }
+        }
+
+        /// <summary>把钉窗裁成圆角：区域比位图更容易做出苹果那种大圆角卡片。</summary>
+        public void ApplyRegion(int radius)
+        {
+            try
+            {
+                if (Width <= 0 || Height <= 0) { Region = null; return; }
+                if (radius <= 0) { Region = null; return; }
+                using (GraphicsPath p = UI.Round(new Rectangle(0, 0, Width, Height), radius))
+                    Region = new Region(p);
+            }
+            catch { }
         }
 
         public void SetEditLook(bool editing)
@@ -759,6 +782,7 @@ namespace PinDesk
             Padding = editing ? new Padding(2) : new Padding(0);
             BackColor = editing ? Color.FromArgb(255, 90, 90) : Color.Black;
             Pic.Cursor = editing ? Cursors.SizeAll : Cursors.Default;
+            ApplyRegion(editing ? 0 : (It != null && It.Type == "note" ? 14 : 10));
         }
     }
 
@@ -1110,6 +1134,307 @@ namespace PinDesk
         }
     }
 
+    /// <summary>界面基础：苹果风格的配色、圆角路径与控件。</summary>
+    static class UI
+    {
+        public static readonly Color Bg = Color.FromArgb(245, 245, 247);
+        public static readonly Color Card = Color.White;
+        public static readonly Color Line = Color.FromArgb(226, 226, 230);
+        public static readonly Color Text = Color.FromArgb(29, 29, 31);
+        public static readonly Color Dim = Color.FromArgb(134, 134, 139);
+        public static readonly Color Blue = Color.FromArgb(0, 122, 255);
+        public static readonly Color Red = Color.FromArgb(255, 59, 48);
+
+        public static GraphicsPath Round(Rectangle r, int radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            if (radius <= 0) { p.AddRectangle(r); return p; }
+            int d = radius * 2;
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    /// <summary>圆角扁平按钮，带悬停与按下反馈。</summary>
+    class Nob : Button
+    {
+        public int Radius = 9;
+        public Color Fill = Color.White;
+        public Color FillHot = Color.FromArgb(243, 243, 246);
+        public Color FillDown = Color.FromArgb(231, 231, 236);
+        public Color Edge = Color.FromArgb(214, 214, 220);
+        bool hot, down;
+
+        public Nob()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            BackColor = Color.Transparent;
+            Font = new Font("Microsoft YaHei UI", 9f);
+            ForeColor = UI.Text;
+            Cursor = Cursors.Hand;
+            UseVisualStyleBackColor = false;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hot = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color fill = down ? FillDown : (hot ? FillHot : Fill);
+            if (!Enabled) fill = Color.FromArgb(240, 240, 243);
+            Rectangle rc = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath p = UI.Round(rc, Radius))
+            {
+                using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
+                if (Edge.A > 0)
+                {
+                    using (Pen pen = new Pen(Edge)) g.DrawPath(pen, p);
+                }
+            }
+            Color tc = Enabled ? ForeColor : Color.FromArgb(160, 160, 165);
+            TextRenderer.DrawText(g, Text, Font, rc, tc,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    /// <summary>窗口标题栏上的红黄绿小圆点。</summary>
+    class Dot : Control
+    {
+        public Color FillColor = Color.Gray;
+        bool hot;
+
+        public Dot()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            Size = new Size(24, 24);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int d = 12;
+            Rectangle r = new Rectangle((Width - d) / 2, (Height - d) / 2, d, d);
+            using (SolidBrush b = new SolidBrush(FillColor)) g.FillEllipse(b, r);
+            if (hot)
+            {
+                using (Pen p = new Pen(Color.FromArgb(90, 0, 0, 0), 1))
+                    g.DrawEllipse(p, r.X, r.Y, r.Width - 1, r.Height - 1);
+            }
+        }
+    }
+
+    /// <summary>自动升级：比对 GitHub Releases 的最新 tag，下载新 exe，替换自身并重启。</summary>
+    static class Updater
+    {
+        public const string Ver = "4.1";
+        const string Owner = "AiMsTaR0506";
+        const string Repo = "pindesk";
+
+        public static string LatestTag = "";
+        public static string LatestExeUrl = "";
+        public static string LatestPage = "";
+        public static bool NoRelease = false;
+
+        public static string ReleasesUrl
+        {
+            get { return "https://github.com/" + Owner + "/" + Repo + "/releases"; }
+        }
+
+        static string ApiUrl
+        {
+            get { return "https://api.github.com/repos/" + Owner + "/" + Repo + "/releases/latest"; }
+        }
+
+        static void Prep()
+        {
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+        }
+
+        public static bool Check(out string err)
+        {
+            err = "";
+            NoRelease = false;
+            LatestTag = "";
+            LatestExeUrl = "";
+            LatestPage = "";
+            try
+            {
+                Prep();
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ApiUrl);
+                req.UserAgent = "pindesk-updater";
+                req.Accept = "application/vnd.github+json";
+                req.Timeout = 10000;
+                req.ReadWriteTimeout = 10000;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream st = resp.GetResponseStream())
+                using (StreamReader rd = new StreamReader(st, Encoding.UTF8))
+                {
+                    string json = rd.ReadToEnd();
+                    LatestTag = StrValue(json, "tag_name");
+                    LatestPage = StrValue(json, "html_url");
+                    LatestExeUrl = ExeValue(json);
+                }
+                return true;
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse wr = wex.Response as HttpWebResponse;
+                if (wr != null && (int)wr.StatusCode == 404)
+                {
+                    NoRelease = true;   // 仓库刚建，还没发过 Release
+                    return true;
+                }
+                err = wex.Message;
+                return false;
+            }
+            catch (Exception ex) { err = ex.Message; return false; }
+        }
+
+        static string StrValue(string json, string key)
+        {
+            int i = json.IndexOf("\"" + key + "\"");
+            if (i < 0) return "";
+            int c = json.IndexOf(':', i);
+            if (c < 0) return "";
+            int q1 = json.IndexOf('"', c + 1);
+            if (q1 < 0) return "";
+            int q2 = json.IndexOf('"', q1 + 1);
+            if (q2 < 0) return "";
+            return json.Substring(q1 + 1, q2 - q1 - 1);
+        }
+
+        static string ExeValue(string json)
+        {
+            string key = "\"browser_download_url\"";
+            string fallback = "";
+            int i = 0;
+            while (true)
+            {
+                i = json.IndexOf(key, i);
+                if (i < 0) break;
+                int c = json.IndexOf(':', i);
+                if (c < 0) break;
+                int q1 = json.IndexOf('"', c + 1);
+                if (q1 < 0) break;
+                int q2 = json.IndexOf('"', q1 + 1);
+                if (q2 < 0) break;
+                string u = json.Substring(q1 + 1, q2 - q1 - 1);
+                if (u.ToLower().EndsWith(".exe")) return u;
+                if (fallback == "") fallback = u;
+                i = q2;
+            }
+            return fallback;
+        }
+
+        public static bool IsNewer(string tag, string cur)
+        {
+            int[] a = Nums(tag);
+            int[] b = Nums(cur);
+            int n = Math.Max(a.Length, b.Length);
+            for (int i = 0; i < n; i++)
+            {
+                int x = i < a.Length ? a[i] : 0;
+                int y = i < b.Length ? b[i] : 0;
+                if (x > y) return true;
+                if (x < y) return false;
+            }
+            return false;
+        }
+
+        static int[] Nums(string s)
+        {
+            List<int> list = new List<int>();
+            string cur = "";
+            foreach (char ch in s)
+            {
+                if (ch >= '0' && ch <= '9') cur += ch;
+                else if (cur.Length > 0) { list.Add(int.Parse(cur)); cur = ""; }
+            }
+            if (cur.Length > 0) list.Add(int.Parse(cur));
+            return list.ToArray();
+        }
+
+        public static string TempExe
+        {
+            get
+            {
+                string name = "桌面钉板_" + (LatestTag == "" ? "new" : LatestTag) + ".exe";
+                return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pindesk_update", name);
+            }
+        }
+
+        public static bool Download(string url, string dest)
+        {
+            try
+            {
+                Prep();
+                string dir = System.IO.Path.GetDirectoryName(dest);
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.UserAgent = "pindesk-updater";
+                req.Timeout = 30000;
+                req.ReadWriteTimeout = 30000;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream st = resp.GetResponseStream())
+                using (FileStream fs = new FileStream(dest, FileMode.Create, FileAccess.Write))
+                {
+                    byte[] buf = new byte[81920];
+                    int n;
+                    while ((n = st.Read(buf, 0, buf.Length)) > 0) fs.Write(buf, 0, n);
+                }
+                return new FileInfo(dest).Length > 1024;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>把自己改名备份 → 新文件放到原路径 → 启动新版本。中途失败会回滚。</summary>
+        public static bool InstallAndRestart(string newExe, out string err)
+        {
+            err = "";
+            string self = Application.ExecutablePath;
+            string bak = self + ".old";
+            try { if (File.Exists(bak)) File.Delete(bak); } catch { }
+            try { File.Move(self, bak); }
+            catch (Exception ex) { err = "无法重命名当前程序：" + ex.Message; return false; }
+            try { File.Copy(newExe, self, true); }
+            catch (Exception ex)
+            {
+                try { File.Move(bak, self); } catch { }
+                err = "写入新版本失败：" + ex.Message;
+                return false;
+            }
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(self);
+                psi.WorkingDirectory = System.IO.Path.GetDirectoryName(self);
+                Process.Start(psi);
+            }
+            catch (Exception ex) { err = "新版本启动失败：" + ex.Message; }
+            return true;
+        }
+    }
+
     class PanelForm : Form
     {
         public ListBox Lst;
@@ -1119,7 +1444,7 @@ namespace PinDesk
         public ComboBox CbFont;
         public Button BtnBg;
         public Button BtnBgReset;
-        public event EventHandler AddNote, AddImage, AddDoc, EditSel, LockSel, DelSel, ExitApp, WidthChanged, NoteStyleChanged;
+        public event EventHandler AddNote, AddImage, AddDoc, EditSel, LockSel, DelSel, ExitApp, WidthChanged, NoteStyleChanged, CheckUpdate;
         bool syncing;
         List<Item> bound;
         int bgColor;
@@ -1132,100 +1457,180 @@ namespace PinDesk
         public PanelForm()
         {
             Text = "桌面钉板";
-            ClientSize = new Size(424, 548);
-            FormBorderStyle = FormBorderStyle.FixedSingle;
+            ClientSize = new Size(428, 582);
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
+            MinimizeBox = false;
             StartPosition = FormStartPosition.Manual;
             Font = new Font("Microsoft YaHei UI", 9f);
+            BackColor = UI.Bg;
             TopMost = true;
+            DoubleBuffered = true;
+
+            Panel bar = new Panel();
+            bar.SetBounds(0, 0, 428, 58);
+            bar.BackColor = UI.Bg;
+            bar.MouseDown += DragWindow;
+            Controls.Add(bar);
+
+            Dot dRed = new Dot();
+            dRed.FillColor = Color.FromArgb(255, 95, 87);
+            dRed.SetBounds(10, 16, 24, 24);
+            dRed.Click += delegate { HideToTray(); };
+            bar.Controls.Add(dRed);
+
+            Dot dYellow = new Dot();
+            dYellow.FillColor = Color.FromArgb(254, 188, 46);
+            dYellow.SetBounds(34, 16, 24, 24);
+            dYellow.Click += delegate { HideToTray(); };
+            bar.Controls.Add(dYellow);
+
+            Dot dGreen = new Dot();
+            dGreen.FillColor = Color.FromArgb(40, 200, 64);
+            dGreen.SetBounds(58, 16, 24, 24);
+            dGreen.Click += delegate
+            {
+                TopMost = !TopMost;
+                tray.ShowBalloonTip(1200, "桌面钉板", TopMost ? "面板已置顶" : "面板已取消置顶", ToolTipIcon.None);
+            };
+            bar.Controls.Add(dGreen);
 
             Label t = new Label();
             t.Text = "桌面钉板";
-            t.Font = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold);
-            t.SetBounds(14, 12, 260, 30);
-            Controls.Add(t);
+            t.Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold);
+            t.ForeColor = UI.Text;
+            t.BackColor = Color.Transparent;
+            t.SetBounds(86, 6, 240, 26);
+            t.MouseDown += DragWindow;
+            bar.Controls.Add(t);
 
             Label s = new Label();
-            s.Text = "双击桌面上的钉窗即可编辑；可以钉很多个，各自独立";
-            s.ForeColor = Color.Gray;
-            s.SetBounds(14, 42, 390, 18);
-            Controls.Add(s);
+            s.Text = "双击桌面钉窗即可编辑 · v" + Updater.Ver;
+            s.ForeColor = UI.Dim;
+            s.BackColor = Color.Transparent;
+            s.Font = new Font("Microsoft YaHei UI", 8f);
+            s.SetBounds(86, 32, 300, 18);
+            s.MouseDown += DragWindow;
+            bar.Controls.Add(s);
+
+            Panel card = new Panel();
+            card.SetBounds(14, 64, 400, 200);
+            card.BackColor = UI.Card;
+            card.Paint += delegate(object s3, PaintEventArgs e3)
+            {
+                e3.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath p = UI.Round(new Rectangle(0, 0, card.Width - 1, card.Height - 1), 12))
+                using (Pen pen = new Pen(UI.Line)) e3.Graphics.DrawPath(pen, p);
+            };
+            card.Resize += delegate
+            {
+                try { card.Region = new Region(UI.Round(new Rectangle(0, 0, card.Width, card.Height), 12)); }
+                catch { }
+            };
+            Controls.Add(card);
 
             Lst = new ListBox();
-            Lst.SetBounds(14, 66, 394, 198);
+            Lst.BorderStyle = BorderStyle.None;
+            Lst.BackColor = UI.Card;
+            Lst.ForeColor = UI.Text;
+            Lst.Font = new Font("Microsoft YaHei UI", 9.5f);
+            Lst.ItemHeight = 28;
             Lst.IntegralHeight = false;
+            Lst.DrawMode = DrawMode.OwnerDrawFixed;
+            Lst.SetBounds(8, 6, 384, 186);
+            Lst.DrawItem += ListDraw;
             Lst.DoubleClick += delegate { if (EditSel != null) EditSel(this, EventArgs.Empty); };
             Lst.SelectedIndexChanged += delegate { SyncWidthBox(); };
-            Controls.Add(Lst);
+            card.Controls.Add(Lst);
 
-            Button b1 = new Button();
+            Nob b1 = new Nob();
             b1.Text = "新建便签（可写可画）";
-            b1.SetBounds(14, 274, 194, 34);
+            b1.Fill = UI.Blue;
+            b1.FillHot = Color.FromArgb(20, 135, 255);
+            b1.FillDown = Color.FromArgb(0, 98, 214);
+            b1.Edge = Color.FromArgb(0, 0, 0, 0);
+            b1.ForeColor = Color.White;
+            b1.SetBounds(14, 276, 194, 36);
             b1.Click += delegate { if (AddNote != null) AddNote(this, EventArgs.Empty); };
             Controls.Add(b1);
 
-            Button b2 = new Button();
+            Nob b2 = new Nob();
             b2.Text = "钉图片";
-            b2.SetBounds(214, 274, 194, 34);
+            b2.SetBounds(214, 276, 194, 36);
             b2.Click += delegate { if (AddImage != null) AddImage(this, EventArgs.Empty); };
             Controls.Add(b2);
 
-            Button b3 = new Button();
+            Nob b3 = new Nob();
             b3.Text = "钉 Word / Excel / PDF";
-            b3.SetBounds(14, 314, 394, 34);
+            b3.SetBounds(14, 320, 400, 34);
             b3.Click += delegate { if (AddDoc != null) AddDoc(this, EventArgs.Empty); };
             Controls.Add(b3);
 
-            Button b4 = new Button();
+            Nob b4 = new Nob();
             b4.Text = "编辑选中";
-            b4.SetBounds(14, 358, 124, 32);
+            b4.SetBounds(14, 364, 126, 32);
             b4.Click += delegate { if (EditSel != null) EditSel(this, EventArgs.Empty); };
             Controls.Add(b4);
 
-            Button b5 = new Button();
-            b5.Text = "移动/锁定";
-            b5.SetBounds(146, 358, 124, 32);
+            Nob b5 = new Nob();
+            b5.Text = "移动 / 锁定";
+            b5.SetBounds(146, 364, 126, 32);
             b5.Click += delegate { if (LockSel != null) LockSel(this, EventArgs.Empty); };
             Controls.Add(b5);
 
-            Button b6 = new Button();
+            Nob b6 = new Nob();
             b6.Text = "删除";
-            b6.ForeColor = Color.Firebrick;
-            b6.SetBounds(278, 358, 130, 32);
+            b6.ForeColor = UI.Red;
+            b6.SetBounds(278, 364, 136, 32);
             b6.Click += delegate { if (DelSel != null) DelSel(this, EventArgs.Empty); };
             Controls.Add(b6);
 
             Label lw = new Label();
             lw.Text = "宽度";
-            lw.SetBounds(14, 402, 40, 22);
+            lw.ForeColor = UI.Dim;
+            lw.SetBounds(14, 412, 40, 20);
             Controls.Add(lw);
 
             TxtW = new TextBox();
-            TxtW.SetBounds(56, 400, 66, 24);
+            TxtW.SetBounds(52, 406, 64, 26);
+            TxtW.BorderStyle = BorderStyle.FixedSingle;
+            TxtW.BackColor = UI.Card;
+            TxtW.ForeColor = UI.Text;
             Controls.Add(TxtW);
 
-            Button b7 = new Button();
-            b7.Text = "应用到选中";
-            b7.SetBounds(130, 398, 110, 28);
+            Nob b7 = new Nob();
+            b7.Text = "应用";
+            b7.SetBounds(124, 404, 92, 28);
             b7.Click += delegate { if (WidthChanged != null) WidthChanged(this, EventArgs.Empty); };
             Controls.Add(b7);
 
-            Button b8 = new Button();
-            b8.Text = "退出程序";
-            b8.SetBounds(250, 398, 158, 28);
-            b8.Click += delegate { if (ExitApp != null) ExitApp(this, EventArgs.Empty); };
+            Nob b8 = new Nob();
+            b8.Text = "检查更新";
+            b8.SetBounds(222, 404, 96, 28);
+            b8.Click += delegate { if (CheckUpdate != null) CheckUpdate(this, EventArgs.Empty); };
             Controls.Add(b8);
+
+            Nob b9 = new Nob();
+            b9.Text = "退出程序";
+            b9.SetBounds(326, 404, 88, 28);
+            b9.Click += delegate { if (ExitApp != null) ExitApp(this, EventArgs.Empty); };
+            Controls.Add(b9);
 
             CbTrans = new CheckBox();
             CbTrans.Text = "透明底（透出壁纸）";
-            CbTrans.SetBounds(14, 438, 160, 22);
+            CbTrans.ForeColor = UI.Text;
+            CbTrans.BackColor = UI.Bg;
+            CbTrans.FlatStyle = FlatStyle.System;
+            CbTrans.SetBounds(14, 447, 172, 24);
             CbTrans.CheckedChanged += delegate { if (!syncing && NoteStyleChanged != null) NoteStyleChanged(this, EventArgs.Empty); };
             Controls.Add(CbTrans);
 
             CbColor = new ComboBox();
             CbColor.DropDownStyle = ComboBoxStyle.DropDownList;
+            CbColor.FlatStyle = FlatStyle.Flat;
+            CbColor.BackColor = UI.Card;
             CbColor.Items.AddRange(TextStyle.Names);
-            CbColor.SetBounds(182, 436, 112, 24);
+            CbColor.SetBounds(186, 444, 126, 26);
             CbColor.SelectedIndex = 0;
             CbColor.SelectedIndexChanged += delegate
             {
@@ -1252,19 +1657,22 @@ namespace PinDesk
 
             Label lf = new Label();
             lf.Text = "字体";
-            lf.SetBounds(14, 472, 34, 20);
+            lf.ForeColor = UI.Dim;
+            lf.SetBounds(14, 481, 34, 20);
             Controls.Add(lf);
 
             CbFont = new ComboBox();
             CbFont.DropDownStyle = ComboBoxStyle.DropDownList;
+            CbFont.FlatStyle = FlatStyle.Flat;
+            CbFont.BackColor = UI.Card;
             CbFont.Items.AddRange(TextStyle.FontNames());
-            CbFont.SetBounds(50, 470, 132, 24);
+            CbFont.SetBounds(50, 478, 132, 26);
             CbFont.SelectedIndexChanged += delegate { if (!syncing && NoteStyleChanged != null) NoteStyleChanged(this, EventArgs.Empty); };
             Controls.Add(CbFont);
 
-            BtnBg = new Button();
+            BtnBg = new Nob();
             BtnBg.Text = "底色";
-            BtnBg.SetBounds(188, 468, 56, 24);
+            BtnBg.SetBounds(190, 478, 58, 26);
             BtnBg.Click += delegate
             {
                 using (ColorDialog cd = new ColorDialog())
@@ -1280,9 +1688,9 @@ namespace PinDesk
             };
             Controls.Add(BtnBg);
 
-            BtnBgReset = new Button();
+            BtnBgReset = new Nob();
             BtnBgReset.Text = "默认底";
-            BtnBgReset.SetBounds(248, 468, 52, 24);
+            BtnBgReset.SetBounds(252, 478, 66, 26);
             BtnBgReset.Click += delegate
             {
                 bgColor = 0;
@@ -1292,9 +1700,10 @@ namespace PinDesk
             Controls.Add(BtnBgReset);
 
             Label tip = new Label();
-            tip.Text = "点关闭或最小化会缩到右下角托盘；双击托盘图标恢复，右键可退出。";
-            tip.ForeColor = Color.Silver;
-            tip.SetBounds(14, 504, 400, 34);
+            tip.Text = "关闭或最小化只收进右下角托盘，双击托盘图标恢复。\r\n绿色圆点切换面板置顶；检查更新会比对 GitHub 上的最新版本。";
+            tip.ForeColor = UI.Dim;
+            tip.Font = new Font("Microsoft YaHei UI", 8f);
+            tip.SetBounds(14, 510, 404, 44);
             Controls.Add(tip);
 
             tray = new NotifyIcon();
@@ -1303,6 +1712,7 @@ namespace PinDesk
             tray.Visible = true;
             trayMenu = new ContextMenuStrip();
             trayMenu.Items.Add("显示面板", null, delegate { ShowFromTray(); });
+            trayMenu.Items.Add("检查更新", null, delegate { if (CheckUpdate != null) CheckUpdate(this, EventArgs.Empty); });
             trayMenu.Items.Add("退出程序", null, delegate
             {
                 reallyExit = true;
@@ -1311,6 +1721,43 @@ namespace PinDesk
             });
             tray.ContextMenuStrip = trayMenu;
             tray.DoubleClick += delegate { ShowFromTray(); };
+        }
+
+        void ListDraw(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            bool sel = (e.State & DrawItemState.Selected) != 0;
+            Rectangle r = new Rectangle(e.Bounds.X + 4, e.Bounds.Y + 2, e.Bounds.Width - 8, e.Bounds.Height - 4);
+            if (sel)
+            {
+                using (GraphicsPath p = UI.Round(r, 8))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(232, 241, 255)))
+                    g.FillPath(b, p);
+            }
+            string txt = "";
+            if (e.Index < Lst.Items.Count) txt = Lst.Items[e.Index].ToString();
+            Color tc = sel ? Color.FromArgb(0, 90, 200) : UI.Text;
+            TextRenderer.DrawText(g, txt, Lst.Font, new Rectangle(r.X + 10, r.Y, r.Width - 20, r.Height),
+                tc, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        void DragWindow(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            Native.ReleaseCapture();
+            Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ClassStyle |= 0x00020000;   // CS_DROPSHADOW，无边框窗口给一点系统投影
+                return cp;
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -1343,6 +1790,11 @@ namespace PinDesk
             }
         }
 
+        public void HideToTrayPublic()
+        {
+            HideToTray();
+        }
+
         public void ShowFromTray()
         {
             ShowInTaskbar = true;
@@ -1355,8 +1807,21 @@ namespace PinDesk
         {
             if (BtnBg == null) return;
             Color c = bgColor != 0 ? Color.FromArgb(bgColor) : Color.White;
-            BtnBg.BackColor = c;
-            BtnBg.ForeColor = Wall.Lum(c) < 128 ? Color.White : Color.Black;
+            Nob nb = BtnBg as Nob;
+            if (nb != null)
+            {
+                nb.Fill = c;
+                nb.FillHot = ControlPaint.Light(c, 0.12f);
+                nb.FillDown = ControlPaint.Dark(c, 0.10f);
+                nb.Edge = Wall.Lum(c) < 200 ? Color.FromArgb(0, 0, 0, 0) : UI.Line;
+                nb.ForeColor = Wall.Lum(c) < 128 ? Color.White : UI.Text;
+                nb.Invalidate();
+            }
+            else
+            {
+                BtnBg.BackColor = c;
+                BtnBg.ForeColor = Wall.Lum(c) < 128 ? Color.White : Color.Black;
+            }
         }
 
         public string FontValue { get { return CbFont.SelectedItem as string; } }
@@ -1465,6 +1930,7 @@ namespace PinDesk
             Panel.DelSel += delegate { DeleteSelected(); };
             Panel.WidthChanged += delegate { ApplyWidth(); };
             Panel.NoteStyleChanged += delegate { ApplyStyle(); };
+            Panel.CheckUpdate += delegate { CheckUpdate(false); };
             Panel.ExitApp += delegate { ExitApp(); };
             Panel.Resize += delegate
             {
@@ -1490,6 +1956,105 @@ namespace PinDesk
             Panel.Refill();
             keep.Enabled = true;
             StartHook();
+
+            // 启动后静默查一次更新，有新版本才打扰
+            Thread th = new Thread(delegate()
+            {
+                try { Thread.Sleep(4000); } catch { }
+                try { Panel.BeginInvoke((MethodInvoker)delegate { CheckUpdate(true); }); } catch { }
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        /// <summary>检查更新。silent=true 表示启动自动检查，没新版本就不打扰。</summary>
+        void CheckUpdate(bool silent)
+        {
+            Thread th = new Thread(delegate()
+            {
+                string err = "";
+                bool ok = Updater.Check(out err);
+                if (!ok)
+                {
+                    if (!silent)
+                        Panel.BeginInvoke((MethodInvoker)delegate
+                        {
+                            MessageBox.Show(Panel, "检查更新失败：\r\n" + err, "桌面钉板",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        });
+                    return;
+                }
+
+                bool newer = Updater.IsNewer(Updater.LatestTag, Updater.Ver);
+                if (!newer)
+                {
+                    if (!silent)
+                    {
+                        string msg = Updater.NoRelease
+                            ? "GitHub 上还没有发布版本。\r\n先在仓库的 Releases 里发布一个 v" + Updater.Ver + "（附上 exe），自动升级才有东西可拉。"
+                            : "已经是最新版本 v" + Updater.Ver;
+                        Panel.BeginInvoke((MethodInvoker)delegate
+                        {
+                            MessageBox.Show(Panel, msg, "桌面钉板",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        });
+                    }
+                    return;
+                }
+
+                string tag = Updater.LatestTag;
+                string url = Updater.LatestExeUrl;
+                Panel.BeginInvoke((MethodInvoker)delegate
+                {
+                    DialogResult dr = MessageBox.Show(Panel,
+                        "发现新版本 " + tag + "，当前 v" + Updater.Ver + "。\r\n现在下载并更新？程序会自动重启。",
+                        "桌面钉板", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    if (dr != DialogResult.Yes)
+                    {
+                        try { Process.Start(Updater.ReleasesUrl); } catch { }
+                        return;
+                    }
+                    if (string.IsNullOrEmpty(url) || !url.ToLower().EndsWith(".exe"))
+                    {
+                        MessageBox.Show(Panel, "这个版本没有附带 exe 文件，已打开发布页。", "桌面钉板",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        try { Process.Start(Updater.ReleasesUrl); } catch { }
+                        return;
+                    }
+
+                    Panel.HideToTrayPublic();
+                    Thread dl = new Thread(delegate()
+                    {
+                        string dest = Updater.TempExe;
+                        bool got = Updater.Download(url, dest);
+                        Panel.BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (!got)
+                            {
+                                MessageBox.Show(Panel, "下载失败，稍后再试，或去发布页手动下载。", "桌面钉板",
+                                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                Panel.ShowFromTray();
+                                return;
+                            }
+                            string e2 = "";
+                            if (Updater.InstallAndRestart(dest, out e2))
+                            {
+                                ExitApp();
+                            }
+                            else
+                            {
+                                MessageBox.Show(Panel, "更新失败：" + e2, "桌面钉板",
+                                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                                Panel.ShowFromTray();
+                            }
+                        });
+                    });
+                    dl.IsBackground = true;
+                    dl.Start();
+                });
+            });
+            th.IsBackground = true;
+            th.Start();
         }
 
         void LoadItems()
