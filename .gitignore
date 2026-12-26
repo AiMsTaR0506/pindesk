@@ -1,5 +1,6 @@
 # 编译产物
 *.exe
+*.exe.old
 *.pdb
 *.dll
 bin/
@@ -8,3 +9,5 @@ obj/
 # 临时与本地文件
 *.log
 .vs/
+.github-token
+apply-update.bat

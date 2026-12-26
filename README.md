@@ -71,19 +71,32 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /codepage:65001 
 
 ## 自动升级
 
-启动 4 秒后静默查一次，也可手动点「检查更新」：
+做法和 [zhiniao-helper](https://github.com/AiMsTaR0506/zhiniao-helper) 一样：启动 4 秒后静默查一次，也可手动点「检查更新」。
 
 ```
 GET https://api.github.com/repos/AiMsTaR0506/pindesk/releases/latest
 ```
 
-有新版 → 下载 `browser_download_url` 里以 `.exe` 结尾的附件 → 把正在运行的旧 exe 改名
-`*.exe.old` → 新文件复制到原路径 → `Process.Start` 重启。
+- **版本号来自程序集**（`[assembly: AssemblyVersion("4.1.0.0")]`），界面显示的是读出来的，不是手写常量。
+- **附件按名字精确匹配** `pindesk.exe`，并拿 `size` 校验字节数。GitHub 会把中文附件名压成 `default.exe`，所以附件名必须是 ASCII。
+- **4 条下载通道**：GitHub 直连 → `ghproxy.net` → `gh-proxy.com` → `ghfast.top`，每条 `curl --speed-limit` 卡最低速度，太慢自动换道（GitHub 资产 302 到 Azure，国内直连基本断流）。
+- **先写 `.part`**，字节数合格才改名，避免半个 exe。
+- **替换**：把自己改名成 `*.exe.old` → 复制新文件回原路径 → `Process.Start` 重启；失败回滚。bat 只在改名失败时兜底。
 
-不用 `.bat` 中转（中文路径在 bat 里容易乱码），靠的是「运行中的 exe 允许被重命名」这一点。
+命令行无界面升级（适合另一台电脑批量同步）：
 
-> 只有发过 **Release 并挂上 exe 附件** 才能升，光推源码不够。
-> 体积代价：55296 → 68608 字节，**+13312 字节（13 KB，约 +24%）**，只用 System.Net，无第三方依赖。
+```bat
+桌面钉板.exe --update
+:: 日志 %TEMP%\pindesk_update\update.log
+```
+
+发版一条命令：
+
+```powershell
+.\release.ps1 -Ver 4.2 -Note "修了xxx"
+```
+
+> 体积代价：55296 → 74752 字节，**+19456 字节（19 KB，约 +35%）**，只用 System.Net 和系统自带 curl.exe，无第三方依赖。
 
 ## 数据位置
 

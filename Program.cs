@@ -1261,7 +1261,12 @@ namespace PinDesk
     {
         const string Owner = "AiMsTaR0506";
         const string Repo = "pindesk";
-        public const string AssetName = "桌面钉板.exe";
+        // Release 附件的名字必须是 ASCII：GitHub 会把中文附件名压成 default.exe，
+        // 这样「按固定资产名匹配」就失效了，镜像 URL 里也容易出问题。
+        public const string AssetName = "pindesk.exe";
+
+        /// <summary>本地程序文件名（可以和附件名不同）。</summary>
+        public const string ExeName = "桌面钉板.exe";
 
         /// <summary>国内可用加速镜像，按顺序回退。</summary>
         static readonly string[] Mirrors = new string[]
@@ -1364,27 +1369,33 @@ namespace PinDesk
             catch (Exception ex) { err = ex.Message; return false; }
         }
 
-        /// <summary>在 assets 数组里找名字正好等于 AssetName 的那个附件（找不到再退而求其次取第一个 .exe）。</summary>
+        /// <summary>在 assets 数组里找名字正好等于 AssetName 的那个附件（找不到再退而求其次取第一个 .exe）。
+        /// 注意：GitHub 返回的附件对象里 name / size 排在 browser_download_url 之前，
+        /// 所以必须按「附件对象」切块解析，不能只取 url 后面的内容。</summary>
         static void ParseAsset(string json, out string url, out long size)
         {
             url = "";
             size = 0;
-            string key = "\"browser_download_url\":\"";
             string firstExe = "";
             long firstExeSize = 0;
+            string sep = "/releases/assets/";   // 每个附件对象的 url 都长这样，用它当分隔
             int i = 0;
             while (true)
             {
-                i = json.IndexOf(key, i, StringComparison.Ordinal);
+                i = json.IndexOf(sep, i, StringComparison.Ordinal);
                 if (i < 0) break;
-                int s = i + key.Length;
-                int e = json.IndexOf('"', s);
-                if (e < 0) break;
-                string u = json.Substring(s, e - s);
-                int next = json.IndexOf(key, e, StringComparison.Ordinal);
-                string chunk = next < 0 ? json.Substring(e) : json.Substring(e, next - e);
+                int next = json.IndexOf(sep, i + sep.Length, StringComparison.Ordinal);
+                string chunk = next < 0 ? json.Substring(i) : json.Substring(i, next - i);
+
+                string u = StrValue(chunk, "browser_download_url");
+                if (u.Length > 0)
+                {
+                    int ue = chunk.IndexOf(u, StringComparison.Ordinal) + u.Length;
+                    if (ue > 0 && ue <= chunk.Length) chunk = chunk.Substring(0, ue);
+                }
                 string nm = StrValue(chunk, "name");
                 long sz = LongValue(chunk, "size");
+
                 if (string.Equals(nm, AssetName, StringComparison.OrdinalIgnoreCase))
                 {
                     url = u;
@@ -1396,7 +1407,8 @@ namespace PinDesk
                     firstExe = u;
                     firstExeSize = sz;
                 }
-                i = next < 0 ? json.Length : next;
+                if (next < 0) break;
+                i = next;
             }
             url = firstExe;
             size = firstExeSize;
@@ -1562,6 +1574,47 @@ namespace PinDesk
             catch { return false; }
         }
 
+        /// <summary>无界面升级（--update）：查 → 下 → 换 → 重启，过程写日志。返回是否真的换了。</summary>
+        public static bool RunHeadless()
+        {
+            string lf;
+            try
+            {
+                string d = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pindesk_update");
+                if (!Directory.Exists(d)) Directory.CreateDirectory(d);
+                lf = System.IO.Path.Combine(d, "update.log");
+            }
+            catch { lf = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pindesk_update.log"); }
+
+            WriteLog(lf, "==== 无界面升级开始 当前 v" + Ver + " ====");
+
+            string err = "";
+            if (!Check(out err)) { WriteLog(lf, "检查失败：" + err); return false; }
+            if (NoRelease) { WriteLog(lf, "仓库还没有 Release"); return false; }
+            if (!IsNewer(LatestTag, Ver)) { WriteLog(lf, "已是最新，远端 " + LatestTag); return false; }
+            if (LatestExeUrl.Length == 0) { WriteLog(lf, "Release " + LatestTag + " 没挂 " + AssetName); return false; }
+
+            WriteLog(lf, "发现新版本 " + LatestTag + "（" + (LatestSize > 0 ? LatestSize + " 字节" : "字节数未知") + "），开始下载");
+            string dest = TempExe;
+            if (!Download(LatestExeUrl, dest)) { WriteLog(lf, "下载失败：所有通道都没成功"); return false; }
+            long got = 0;
+            try { got = new FileInfo(dest).Length; } catch { }
+            WriteLog(lf, "下载完成 " + got + " 字节");
+
+            if (!InstallAndRestart(dest, out err)) { WriteLog(lf, "替换失败：" + err); return false; }
+            WriteLog(lf, "已替换并启动新版本 " + LatestTag);
+            return true;
+        }
+
+        static void WriteLog(string file, string msg)
+        {
+            try
+            {
+                File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + msg + "\r\n", new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
         /// <summary>自身改名备份 → 新文件放回原路径 → 启动新版本。中途失败回滚；改名失败才用 bat 兜底。</summary>
         public static bool InstallAndRestart(string newExe, out string err)
         {
@@ -1611,11 +1664,11 @@ namespace PinDesk
                     "chcp 65001 >nul",
                     "cd /d \"%~dp0\"",
                     ":wait",
-                    "tasklist /fi \"imagename eq " + AssetName + "\" 2>nul | find /i \"" + AssetName + "\" >nul",
+                    "tasklist /fi \"imagename eq " + ExeName + "\" 2>nul | find /i \"" + ExeName + "\" >nul",
                     "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)",
-                    "if exist \"" + AssetName + "\" copy /y \"" + AssetName + "\" \"" + AssetName + ".old\" >nul 2>nul",
-                    "move /y \"update.new.exe\" \"" + AssetName + "\" >nul 2>nul",
-                    "start \"\" \"" + AssetName + "\"",
+                    "if exist \"" + ExeName + "\" copy /y \"" + ExeName + "\" \"" + ExeName + ".old\" >nul 2>nul",
+                    "move /y \"update.new.exe\" \"" + ExeName + "\" >nul 2>nul",
+                    "start \"\" \"" + ExeName + "\"",
                     "del \"%~f0\" >nul 2>nul"
                 };
                 File.WriteAllText(bat, string.Join("\r\n", lines) + "\r\n", new UTF8Encoding(false));
@@ -2801,6 +2854,10 @@ namespace PinDesk
             try { Native.SetProcessDPIAware(); } catch { }
 
             if (args.Length > 0 && args[0] == "--dump") { Dump(); return; }
+
+            // 无界面升级：桌面钉板.exe --update
+            // 供脚本/另一台电脑直接拉新版，不弹窗、不开面板，过程写日志到 %TEMP%\pindesk_update\update.log
+            if (args.Length > 0 && (args[0] == "--update" || args[0] == "/update")) { Updater.RunHeadless(); return; }
 
             bool created;
             Mutex mtx = new Mutex(true, "Local\\PinDeskMutex_9a2f", out created);
