@@ -15,8 +15,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("桌面钉板")]
 [assembly: System.Reflection.AssemblyProduct("桌面钉板")]
-[assembly: System.Reflection.AssemblyVersion("4.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.3.0")]
+[assembly: System.Reflection.AssemblyVersion("4.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.4.0")]
 
 namespace PinDesk
 {
@@ -40,6 +40,9 @@ namespace PinDesk
         public const int SW_SHOWNOACTIVATE = 4;
         public const int WH_MOUSE_LL = 14;
         public const int WM_LBUTTONUP = 0x0202;
+        public const int WM_LBUTTONDOWN = 0x0201;
+        public const int WM_RBUTTONDOWN = 0x0204;
+        public const int WM_MOUSEMOVE = 0x0200;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT { public int Left, Top, Right, Bottom; }
@@ -58,6 +61,11 @@ namespace PinDesk
         }
 
         public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetCursor(IntPtr hCursor);
+        [DllImport("user32.dll")]
+        public static extern short GetAsyncKeyState(int vk);
+
         public delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -143,6 +151,7 @@ namespace PinDesk
         public string Path = "";         // 文档原始路径
         public string Label = "";
         public int X = 200, Y = 200, Width = 320;
+        public int Height = 0;           // 0=按内容自动算高度；>0=手动拖出来的固定高度（便签）
         public bool Locked = true;
         public string FontName = "Microsoft YaHei UI";
         public float FontSize = 14f;
@@ -171,6 +180,7 @@ namespace PinDesk
                 sb.AppendLine("x=" + X);
                 sb.AppendLine("y=" + Y);
                 sb.AppendLine("width=" + Width);
+                sb.AppendLine("height=" + Height);
                 sb.AppendLine("locked=" + (Locked ? "1" : "0"));
                 sb.AppendLine("path=" + Path);
                 sb.AppendLine("label=" + Label);
@@ -202,6 +212,7 @@ namespace PinDesk
                         case "x": it.X = int.Parse(v); break;
                         case "y": it.Y = int.Parse(v); break;
                         case "width": it.Width = int.Parse(v); break;
+                        case "height": it.Height = int.Parse(v); break;
                         case "locked": it.Locked = v == "1"; break;
                         case "path": it.Path = v; break;
                         case "label": it.Label = v; break;
@@ -564,6 +575,14 @@ namespace PinDesk
 
             int h = (int)Math.Ceiling(pad + textH + (inkH > 0 ? 8 + inkH : 0) + pad);
             h = Math.Max(h, 96);
+            // 手动拖过高度就按用户的来，内容超出的部分裁掉（便签本来就是"贴一张纸"）
+            if (it.Height > 0) h = Math.Max(60, it.Height);
+            if (inkH > 0)
+            {
+                int avail = h - pad * 2 - (int)textH - 8;
+                if (avail < 24) avail = 0;
+                if (inkH > avail) inkH = avail;
+            }
 
             Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
             using (Graphics g = Graphics.FromImage(bmp))
@@ -609,6 +628,8 @@ namespace PinDesk
 
                 if (textH > 0)
                 {
+                    // 固定高度（手动拖出来的）时把文字裁在内容框里，不让它溢出到便签外面
+                    if (it.Height > 0) g.SetClip(new Rectangle(pad, pad, textW, Math.Max(1, h - pad * 2)));
                     RectangleF box = new RectangleF(pad, pad, textW, textH + 4);
                     if (tp)
                     {
@@ -629,6 +650,7 @@ namespace PinDesk
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.DrawImage(ink, new Rectangle(pad, pad + (int)textH + 8, inkW, inkH));
                 }
+                g.ResetClip();
                 if (tp && textH <= 0 && inkH <= 0)
                 {
                     // 空便签：透明底会完全看不见，画一圈虚线好找
@@ -714,6 +736,7 @@ namespace PinDesk
     {
         public Item It;
         public PictureBox Pic;
+        public bool NoDrag;          // 拖边角改大小时置真，避免同时触发整窗拖动
         bool dragging;
         Point startPos;
         Point origin;
@@ -737,7 +760,7 @@ namespace PinDesk
 
             Pic.MouseDown += delegate(object s, MouseEventArgs e)
             {
-                if (It.Locked) return;
+                if (It.Locked || NoDrag) return;
                 if (e.Button != MouseButtons.Left) return;
                 dragging = true;
                 startPos = Cursor.Position;
@@ -1202,6 +1225,11 @@ namespace PinDesk
             Color fill = down ? FillDown : (hot ? FillHot : Fill);
             if (!Enabled) fill = Color.FromArgb(240, 240, 243);
             Rectangle rc = new Rectangle(0, 0, Width - 1, Height - 1);
+            // 圆角以外的地方先铺上父控件的底色，否则会露出黑色直角
+            if (Parent != null)
+            {
+                using (SolidBrush bg = new SolidBrush(Parent.BackColor)) g.FillRectangle(bg, ClientRectangle);
+            }
             using (GraphicsPath p = UI.Round(rc, Radius))
             {
                 using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
@@ -2181,6 +2209,15 @@ namespace PinDesk
         int wallTick;
         DateTime lastWall = DateTime.MinValue;
 
+        // 拖四边四角改尺寸：0=没在拖；1左 2右 3上 4下 5左上 6右上 7左下 8右下
+        Item rsItem;
+        int rsEdge;
+        Rectangle rsRect;
+        Point rsDown;
+        const int EdgeGrab = 6;     // 边：命中宽度 6px
+        const int CornerGrab = 12;  // 角：比边宽一点，好抓
+        System.Windows.Forms.Timer rsTimer;   // 拖拽中轮询光标（有些环境下钩子收不到 mousemove）
+
         public AppCtx()
         {
             Panel = new PanelForm();
@@ -2795,32 +2832,236 @@ namespace PinDesk
         {
             try
             {
-                if (nCode >= 0 && wParam == (IntPtr)Native.WM_LBUTTONUP)
+                if (nCode >= 0)
                 {
+                    int msg = wParam.ToInt32();
                     Native.MSLLHOOKSTRUCT info =
                         (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-                    int now = Environment.TickCount;
-                    bool dbl = lastTick != 0
-                               && (now - lastTick) <= (int)Native.GetDoubleClickTime()
-                               && Math.Abs(info.pt.X - lastX) <= 5
-                               && Math.Abs(info.pt.Y - lastY) <= 5;
-                    if (dbl)
+                    int x = info.pt.X, y = info.pt.Y;
+
+                    // 拖边/拖角改尺寸：命中就开始。这里不吞消息，否则系统不会更新按键状态，
+                    // 后续就判断不出用户什么时候松手（点击落在钉窗自己身上，不会误选桌面图标）。
+                    if (msg == Native.WM_LBUTTONDOWN)
                     {
-                        lastTick = 0;
-                        int px = info.pt.X, py = info.pt.Y;
-                        try { Panel.BeginInvoke((MethodInvoker)delegate { HitTest(px, py); }); }
-                        catch { }
+                        BeginResize(x, y);
                     }
-                    else
+                    else if (msg == Native.WM_MOUSEMOVE)
                     {
-                        lastTick = now;
-                        lastX = info.pt.X;
-                        lastY = info.pt.Y;
+                        if (rsItem == null) ShowEdgeCursor(x, y);
+                    }
+                    else if (msg == Native.WM_LBUTTONUP)
+                    {
+                        if (rsItem != null)
+                        {
+                            EndResize();
+                            lastTick = 0;   // 缩放结束时别被误判成双击
+                            return (IntPtr)1;
+                        }
+                        int now = Environment.TickCount;
+                        bool dbl = lastTick != 0
+                                   && (now - lastTick) <= (int)Native.GetDoubleClickTime()
+                                   && Math.Abs(x - lastX) <= 5
+                                   && Math.Abs(y - lastY) <= 5;
+                        if (dbl)
+                        {
+                            lastTick = 0;
+                            int px = x, py = y;
+                            try { Panel.BeginInvoke((MethodInvoker)delegate { HitTest(px, py); }); }
+                            catch { }
+                        }
+                        else
+                        {
+                            lastTick = now;
+                            lastX = x;
+                            lastY = y;
+                        }
                     }
                 }
             }
-            catch { }
+                    catch { }
             return Native.CallNextHookEx(hook, nCode, wParam, lParam);
+        }
+
+        /// <summary>钉窗在屏幕上的真实矩形。钉住时窗口是桌面层的子窗口，Left/Top 是客户区坐标，不能用。</summary>
+        Rectangle ScreenRect(Item it)
+        {
+            if (it == null || it.Win == null) return Rectangle.Empty;
+            if (!it.Locked) return it.Win.Bounds;
+            int w = it.Rendered != null ? it.Rendered.Width : it.Width;
+            int h = it.Rendered != null ? it.Rendered.Height : 100;
+            return new Rectangle(it.X, it.Y, Math.Max(1, w), Math.Max(1, h));
+        }
+
+        int EdgeAt(Rectangle r, int x, int y)
+        {
+            if (r.IsEmpty || !r.Contains(x, y)) return 0;
+            bool L = x <= r.Left + CornerGrab;
+            bool R = x >= r.Right - 1 - CornerGrab;
+            bool T = y <= r.Top + CornerGrab;
+            bool B = y >= r.Bottom - 1 - CornerGrab;
+            if (L && T) return 5;
+            if (R && T) return 6;
+            if (L && B) return 7;
+            if (R && B) return 8;
+            if (x <= r.Left + EdgeGrab) return 1;
+            if (x >= r.Right - 1 - EdgeGrab) return 2;
+            if (y <= r.Top + EdgeGrab) return 3;
+            if (y >= r.Bottom - 1 - EdgeGrab) return 4;
+            return 0;
+        }
+
+        Item EdgeItem(int x, int y, out int edge)
+        {
+            edge = 0;
+            for (int i = Items.Count - 1; i >= 0; i--)   // 后加的在上层，先判
+            {
+                Item it = Items[i];
+                if (it.Locked) continue;                 // 锁定=固定住，不给拖边角；解锁后才允许改大小
+                int e = EdgeAt(ScreenRect(it), x, y);
+                if (e != 0) { edge = e; return it; }
+            }
+            return null;
+        }
+
+        static Cursor EdgeCursor(int e)
+        {
+            switch (e)
+            {
+                case 1: case 2: return Cursors.SizeWE;
+                case 3: case 4: return Cursors.SizeNS;
+                case 5: case 8: return Cursors.SizeNWSE;
+                case 6: case 7: return Cursors.SizeNESW;
+                default: return Cursors.Default;
+            }
+        }
+
+        bool BeginResize(int x, int y)
+        {
+            if (Panel != null && Panel.Visible && Panel.Bounds.Contains(x, y)) return false;
+            int e;
+            Item it = EdgeItem(x, y, out e);
+            if (it == null) return false;
+            rsItem = it;
+            rsEdge = e;
+            rsRect = ScreenRect(it);
+            rsDown = new Point(x, y);
+            PinForm pf = it.Win as PinForm;
+            if (pf != null) pf.NoDrag = true;      // 这一按是改大小，别让窗口自己跟着挪
+            try { Native.SetCursor(EdgeCursor(e).Handle); } catch { }
+            StartRsTimer();
+            return true;
+        }
+
+        /// <summary>拖拽期间靠定时器轮询光标位置和鼠标状态：低层钩子在本机收不到 mousemove，不能依赖它。</summary>
+        void StartRsTimer()
+        {
+            if (rsTimer == null)
+            {
+                rsTimer = new System.Windows.Forms.Timer();
+                rsTimer.Interval = 20;
+                rsTimer.Tick += delegate
+                {
+                    try
+                    {
+                        if (rsItem == null) { rsTimer.Stop(); return; }
+                        bool down = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0;
+                        if (!down) { rsTimer.Stop(); EndResize(); return; }
+                        DoResize();
+                    }
+                    catch { }
+                };
+            }
+            rsTimer.Start();
+        }
+
+        bool ShowEdgeCursor(int x, int y)
+        {
+            if (Panel != null && Panel.Visible && Panel.Bounds.Contains(x, y)) return false;
+            int e;
+            if (EdgeItem(x, y, out e) == null) return false;
+            try { Native.SetCursor(EdgeCursor(e).Handle); } catch { }
+            return true;
+        }
+
+        void DoResize()
+        {
+            if (rsItem == null) return;
+            Point now = Cursor.Position;
+            int dx = now.X - rsDown.X;
+            int dy = now.Y - rsDown.Y;
+            int l = rsRect.Left, t = rsRect.Top, r = rsRect.Right, b = rsRect.Bottom;
+            bool L = rsEdge == 1 || rsEdge == 5 || rsEdge == 7;
+            bool R = rsEdge == 2 || rsEdge == 6 || rsEdge == 8;
+            bool T = rsEdge == 3 || rsEdge == 5 || rsEdge == 6;
+            bool B = rsEdge == 4 || rsEdge == 7 || rsEdge == 8;
+            if (L) l += dx;
+            if (R) r += dx;
+            if (T) t += dy;
+            if (B) b += dy;
+
+            int minW = rsItem.Type == "note" ? 120 : 80;
+            int minH = rsItem.Type == "note" ? 72 : 60;
+            if (r - l < minW) { if (L) l = r - minW; else r = l + minW; }
+            if (b - t < minH) { if (T) t = b - minH; else b = t + minH; }
+
+            int w = r - l, h = b - t;
+
+            // 图片和文档卡片保持原比例，拉变形了难看；便签自由缩放，高度固定后超出的字裁掉
+            if (rsItem.Type != "note" && rsRect.Width > 20 && rsRect.Height > 20)
+            {
+                double k = rsRect.Height / (double)rsRect.Width;
+                if (rsEdge == 3 || rsEdge == 4) w = (int)Math.Round(h / k);
+                else h = (int)Math.Round(w * k);
+                w = Math.Max(minW, w);
+                h = Math.Max(minH, h);
+                if (L) l = rsRect.Right - w; else r = l + w;
+                if (T) t = rsRect.Bottom - h; else b = t + h;
+            }
+            ApplySize(rsItem, l, t, r - l, b - t);
+        }
+
+        void ApplySize(Item it, int x, int y, int w, int h)
+        {
+            if (it == null || it.Win == null) return;
+            it.X = x; it.Y = y; it.Width = Math.Max(40, w);
+            it.Height = it.Type == "note" ? Math.Max(40, h) : 0;
+            Bitmap bmp;
+            try { bmp = Draw.Render(it); }
+            catch { return; }
+            if (bmp == null) return;
+            try { ((PinForm)it.Win).SetBitmap(bmp); } catch { return; }
+            PlaceWindow(it);
+        }
+
+        /// <summary>按记录的位置摆放窗口：钉住的是桌面层子窗口，要换算成宿主客户区坐标。</summary>
+        void PlaceWindow(Item it)
+        {
+            if (it == null || it.Win == null) return;
+            if (!it.Locked)
+            {
+                it.Win.Bounds = new Rectangle(it.X, it.Y, it.Win.Width, it.Win.Height);
+                return;
+            }
+            IntPtr host = DesktopHost();
+            if (host == IntPtr.Zero) return;
+            Native.POINT pt = new Native.POINT();
+            pt.X = it.X; pt.Y = it.Y;
+            Native.ScreenToClient(host, ref pt);
+            Native.SetWindowPos(it.Win.Handle, IntPtr.Zero, pt.X, pt.Y, it.Win.Width, it.Win.Height,
+                Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+        }
+
+        void EndResize()
+        {
+            Item it = rsItem;
+            rsItem = null;
+            rsEdge = 0;
+            if (rsTimer != null) rsTimer.Stop();
+            if (it == null) return;
+            PinForm pf = it.Win as PinForm;
+            if (pf != null) pf.NoDrag = false;
+            it.Save();
+            try { Panel.Refill(); } catch { }
         }
 
         void HitTest(int x, int y)
@@ -2829,7 +3070,7 @@ namespace PinDesk
             {
                 Item it = Items[i];
                 if (it.Win == null) continue;
-                Rectangle r = new Rectangle(it.Win.Left, it.Win.Top, it.Win.Width, it.Win.Height);
+                Rectangle r = ScreenRect(it);
                 if (r.Contains(x, y))
                 {
                     Panel.Lst.SelectedIndex = i;
