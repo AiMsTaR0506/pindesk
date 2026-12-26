@@ -15,8 +15,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("桌面钉板")]
 [assembly: System.Reflection.AssemblyProduct("桌面钉板")]
-[assembly: System.Reflection.AssemblyVersion("4.7.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.7.0")]
+[assembly: System.Reflection.AssemblyVersion("4.8.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.8.0")]
 
 namespace PinDesk
 {
@@ -917,13 +917,21 @@ namespace PinDesk
         public int ResultBgColor;
         public int ResultFontSize = 14;
         TextBox txt;
-        CheckBox cbTrans;
+        Chk cbTrans;
         ComboBox cbTxt;
         ComboBox cbSize;
         ComboBox cbFont;
-        Button btnBg;
-        Button btnBgReset;
+        ComboBox cbPen;
+        Nob btnBg;
+        Nob btnBgReset;
+        Nob btnPen;
+        Nob btnClear;
+        Nob PickColor;
+        Nob PickFont;
+        Nob PickSize;
+        Nob PickPen;
         Panel pad;
+        Panel card;
         Bitmap ink;
         Color penColor = Color.FromArgb(40, 40, 40);
         int penWidth = 4;
@@ -941,51 +949,95 @@ namespace PinDesk
         public NoteEditor(Item it, string text, string inkPath)
         {
             Text = "编辑便签";
-            ClientSize = new Size(520, 710);
+            ClientSize = new Size(528, 744);
             StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-            MinimizeBox = false;
+            FormBorderStyle = FormBorderStyle.None;      // 不要系统标题栏，改成苹果风的圆角白窗
+            ShowInTaskbar = false;
             TopMost = true;
-            ShowInTaskbar = true;
+            BackColor = UI.Bg;
+            DoubleBuffered = true;
+            KeyPreview = true;
             Font = new Font("Microsoft YaHei UI", 9f);
 
+            // ---- 顶部：三个圆点 + 标题（按住可拖动窗口）----
             Panel bar = new Panel();
-            bar.Dock = DockStyle.Top;
-            bar.Height = 110;
+            bar.SetBounds(0, 0, 528, 52);
+            bar.BackColor = UI.Bg;
+            bar.MouseDown += DragWindow;
             Controls.Add(bar);
 
-            cbSize = new ComboBox();
-            cbSize.DropDownStyle = ComboBoxStyle.DropDownList;
-            cbSize.Items.AddRange(new object[] { "12", "14", "16", "20", "24" });
-            cbSize.SetBounds(8, 11, 60, 24);
+            Dot dRed = new Dot();
+            dRed.FillColor = Color.FromArgb(255, 95, 87);
+            dRed.SetBounds(10, 15, 22, 22);
+            dRed.Click += delegate { Cancel2(); };
+            bar.Controls.Add(dRed);
+
+            Dot dYellow = new Dot();
+            dYellow.FillColor = Color.FromArgb(254, 188, 46);
+            dYellow.SetBounds(34, 15, 22, 22);
+            dYellow.Click += delegate { Cancel2(); };
+            bar.Controls.Add(dYellow);
+
+            Dot dGreen = new Dot();
+            dGreen.FillColor = Color.FromArgb(40, 200, 64);
+            dGreen.SetBounds(58, 15, 22, 22);
+            dGreen.Click += delegate { Save2(); };
+            bar.Controls.Add(dGreen);
+
+            Label ttl = new Label();
+            ttl.Text = "编辑便签";
+            ttl.Font = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Bold);
+            ttl.ForeColor = UI.Text;
+            ttl.BackColor = Color.Transparent;
+            ttl.SetBounds(92, 7, 200, 24);
+            ttl.MouseDown += DragWindow;
+            bar.Controls.Add(ttl);
+
+            Label tip = new Label();
+            tip.Text = "上面打字，下面手写，两块都会出现在桌面便签上（顿号按 \\ 键）";
+            tip.ForeColor = UI.Dim;
+            tip.BackColor = Color.Transparent;
+            tip.Font = new Font("Microsoft YaHei UI", 8f);
+            tip.SetBounds(92, 31, 420, 15);
+            tip.MouseDown += DragWindow;
+            bar.Controls.Add(tip);
+
+            // ---- 第一行：字号 / 笔画 / 笔色 / 清除手写 ----
+            cbSize = DataCombo(new object[] { "12", "14", "16", "20", "24" });
             cbSize.SelectedItem = ((int)it.FontSize).ToString();
             if (cbSize.SelectedIndex < 0) cbSize.SelectedIndex = 1;
-            bar.Controls.Add(cbSize);
+            PickSize = Pick.Button(cbSize, 14, 58, 86, 28);
+            PickSize.Text = "字号 " + cbSize.Text;
+            cbSize.SelectedIndexChanged += delegate { PickSize.Text = "字号 " + cbSize.Text; };
+            Controls.Add(PickSize);
 
-            ComboBox cbPen = new ComboBox();
-            cbPen.DropDownStyle = ComboBoxStyle.DropDownList;
-            cbPen.Items.AddRange(new object[] { "细", "中", "粗" });
-            cbPen.SetBounds(72, 11, 56, 24);
+            cbPen = DataCombo(new object[] { "细", "中", "粗" });
             cbPen.SelectedIndex = 1;
-            bar.Controls.Add(cbPen);
+            PickPen = Pick.Button(cbPen, 106, 58, 86, 28);
+            PickPen.Text = "笔画 " + cbPen.Text;
+            cbPen.SelectedIndexChanged += delegate { PickPen.Text = "笔画 " + cbPen.Text; };
+            Controls.Add(PickPen);
 
-            Button btnColor = new Button();
-            btnColor.Text = "笔色";
-            btnColor.SetBounds(132, 10, 56, 24);
-            btnColor.Click += delegate
+            btnPen = new Nob();
+            btnPen.Text = "笔色";
+            btnPen.SetBounds(198, 58, 58, 28);
+            btnPen.Click += delegate
             {
                 using (ColorDialog cd = new ColorDialog())
                 {
                     cd.Color = penColor;
-                    if (cd.ShowDialog() == DialogResult.OK) penColor = cd.Color;
+                    if (cd.ShowDialog() == DialogResult.OK)
+                    {
+                        penColor = cd.Color;
+                        UpdatePenBtn();
+                    }
                 }
             };
-            bar.Controls.Add(btnColor);
+            Controls.Add(btnPen);
 
-            Button btnClear = new Button();
+            btnClear = new Nob();
             btnClear.Text = "清除手写";
-            btnClear.SetBounds(192, 10, 76, 24);
+            btnClear.SetBounds(262, 58, 92, 28);
             btnClear.Click += delegate
             {
                 if (ink != null)
@@ -994,77 +1046,20 @@ namespace PinDesk
                 }
                 pad.Invalidate();
             };
-            bar.Controls.Add(btnClear);
+            Controls.Add(btnClear);
 
-            Button btnOk = new Button();
-            btnOk.Text = "完成";
-            btnOk.SetBounds(352, 8, 74, 28);
-            btnOk.Click += delegate { Save2(); };
-            bar.Controls.Add(btnOk);
-
-            Button btnCancel = new Button();
-            btnCancel.Text = "取消";
-            btnCancel.SetBounds(432, 8, 74, 28);
-            btnCancel.Click += delegate { saved = true; DialogResult = DialogResult.Cancel; Close(); };
-            bar.Controls.Add(btnCancel);
-
-            cbTrans = new CheckBox();
+            // ---- 第二行：透明底 / 字色 ----
+            cbTrans = new Chk();
             cbTrans.Text = "透明底（透出壁纸）";
-            cbTrans.SetBounds(8, 48, 150, 22);
+            cbTrans.SetBounds(14, 94, 178, 26);
             cbTrans.Checked = it.Transparent;
-            bar.Controls.Add(cbTrans);
+            Controls.Add(cbTrans);
 
-            Label lc = new Label();
-            lc.Text = "字色";
-            lc.SetBounds(162, 50, 34, 20);
-            bar.Controls.Add(lc);
-
-            cbTxt = new ComboBox();
-            cbTxt.DropDownStyle = ComboBoxStyle.DropDownList;
-            cbTxt.Items.AddRange(TextStyle.Names);
-            cbTxt.SetBounds(198, 46, 118, 24);
+            cbTxt = DataCombo(TextStyle.Names);
             customTextColor = TextStyle.ToIndex(it.TextColor) == 4 ? it.TextColor : 0;
             cbTxt.SelectedIndex = TextStyle.ToIndex(it.TextColor);
-            bar.Controls.Add(cbTxt);
-
-            Label lf = new Label();
-            lf.Text = "字体";
-            lf.SetBounds(8, 80, 34, 20);
-            bar.Controls.Add(lf);
-
-            cbFont = new ComboBox();
-            cbFont.DropDownStyle = ComboBoxStyle.DropDownList;
-            cbFont.Items.AddRange(TextStyle.FontNames());
-            cbFont.SetBounds(44, 76, 150, 24);
-            string fn0 = it.FontName;
-            if (!cbFont.Items.Contains(fn0)) cbFont.Items.Add(fn0);
-            cbFont.SelectedItem = fn0;
-            bar.Controls.Add(cbFont);
-
-            bgColor = it.BgColor;
-            btnBg = new Button();
-            btnBg.Text = "底色";
-            btnBg.SetBounds(202, 75, 62, 24);
-            btnBg.Click += delegate
-            {
-                using (ColorDialog cd = new ColorDialog())
-                {
-                    cd.Color = bgColor != 0 ? Color.FromArgb(bgColor) : Color.White;
-                    if (cd.ShowDialog() == DialogResult.OK)
-                    {
-                        bgColor = cd.Color.ToArgb();
-                        UpdateBgBtn();
-                    }
-                }
-            };
-            bar.Controls.Add(btnBg);
-
-            btnBgReset = new Button();
-            btnBgReset.Text = "默认底";
-            btnBgReset.SetBounds(270, 75, 58, 24);
-            btnBgReset.Click += delegate { bgColor = 0; UpdateBgBtn(); };
-            bar.Controls.Add(btnBgReset);
-            UpdateBgBtn();
+            PickColor = Pick.Button(cbTxt, 200, 94, 150, 26);
+            Controls.Add(PickColor);
 
             cbTxt.SelectedIndexChanged += delegate
             {
@@ -1085,14 +1080,77 @@ namespace PinDesk
                 }
             };
 
+            // ---- 第三行：字体 / 底色 / 默认底 ----
+            Label lf = new Label();
+            lf.Text = "字体";
+            lf.ForeColor = UI.Dim;
+            lf.BackColor = Color.Transparent;
+            lf.SetBounds(14, 132, 34, 20);
+            Controls.Add(lf);
+
+            cbFont = DataCombo(TextStyle.FontNames());
+            string fn0 = it.FontName;
+            if (!cbFont.Items.Contains(fn0)) cbFont.Items.Add(fn0);
+            cbFont.SelectedItem = fn0;
+            PickFont = Pick.Button(cbFont, 50, 128, 190, 26);
+            Controls.Add(PickFont);
+
+            bgColor = it.BgColor;
+            btnBg = new Nob();
+            btnBg.Text = "底色";
+            btnBg.SetBounds(246, 128, 58, 26);
+            btnBg.Click += delegate
+            {
+                using (ColorDialog cd = new ColorDialog())
+                {
+                    cd.Color = bgColor != 0 ? Color.FromArgb(bgColor) : Color.White;
+                    if (cd.ShowDialog() == DialogResult.OK)
+                    {
+                        bgColor = cd.Color.ToArgb();
+                        UpdateBgBtn();
+                    }
+                }
+            };
+            Controls.Add(btnBg);
+
+            btnBgReset = new Nob();
+            btnBgReset.Text = "默认底";
+            btnBgReset.SetBounds(310, 128, 66, 26);
+            btnBgReset.Click += delegate { bgColor = 0; UpdateBgBtn(); };
+            Controls.Add(btnBgReset);
+
+            UpdateBgBtn();
+            UpdatePenBtn();
+
+            // ---- 打字区：无边框输入框套在圆角白卡里 ----
+            card = new Panel();
+            card.SetBounds(14, 162, 500, 196);
+            card.BackColor = Color.White;
+            card.Paint += delegate(object s3, PaintEventArgs e3)
+            {
+                e3.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath p = UI.Round(new Rectangle(0, 0, card.Width - 1, card.Height - 1), 12))
+                using (Pen pen = new Pen(UI.Line)) e3.Graphics.DrawPath(pen, p);
+            };
+            card.Resize += delegate
+            {
+                try { card.Region = new Region(UI.Round(new Rectangle(0, 0, card.Width, card.Height), 12)); }
+                catch { }
+            };
+            Controls.Add(card);
+            try { card.Region = new Region(UI.Round(new Rectangle(0, 0, 500, 196), 12)); }
+            catch { }
+
             txt = new TextBox();
             txt.Multiline = true;
             txt.ScrollBars = ScrollBars.Vertical;
-            txt.BorderStyle = BorderStyle.FixedSingle;
+            txt.BorderStyle = BorderStyle.None;
+            txt.BackColor = Color.White;
+            txt.ForeColor = UI.Text;
             try { txt.Font = new Font(it.FontName, it.FontSize > 0 ? it.FontSize : 14f); }
             catch { txt.Font = new Font("Microsoft YaHei UI", 14f); }
             txt.Text = text;
-            txt.SetBounds(8, 116, 500, 194);
+            txt.SetBounds(16, 12, 466, 172);
             // 输入法在“英文标点/半角”状态下按 \ 出来的是反斜杠，中文句子里直接当顿号用
             txt.KeyPress += delegate(object s3, KeyPressEventArgs e3)
             {
@@ -1109,23 +1167,24 @@ namespace PinDesk
                     txt.SelectedText = "、";
                 }
             };
-            Controls.Add(txt);
+            card.Controls.Add(txt);
 
-            Label tip = new Label();
-            tip.Text = "上面打字，下面手写，两块都会出现在桌面便签上（顿号按 \\ 键）。";
-            tip.ForeColor = Color.Gray;
-            tip.SetBounds(8, 314, 500, 18);
-            Controls.Add(tip);
-
+            // ---- 手写区：圆角白板 ----
             pad = new Panel();
+            pad.SetBounds(14, 368, 500, 300);
             pad.BackColor = Color.White;
-            pad.BorderStyle = BorderStyle.FixedSingle;
-            pad.SetBounds(8, 336, 500, 330);
             pad.Paint += PadPaint;
             pad.MouseDown += PadDown;
             pad.MouseMove += PadMove;
             pad.MouseUp += delegate { drawing = false; };
+            pad.Resize += delegate
+            {
+                try { pad.Region = new Region(UI.Round(new Rectangle(0, 0, pad.Width, pad.Height), 12)); }
+                catch { }
+            };
             Controls.Add(pad);
+            try { pad.Region = new Region(UI.Round(new Rectangle(0, 0, 500, 300), 12)); }
+            catch { }
 
             ink = new Bitmap(Math.Max(10, pad.Width), Math.Max(10, pad.Height), PixelFormat.Format32bppArgb);
             using (Graphics g = Graphics.FromImage(ink)) g.Clear(Color.Transparent);
@@ -1143,12 +1202,46 @@ namespace PinDesk
                 }
             }
 
+            // ---- 底部：完成 / 取消 ----
+            Nob btnOk = new Nob();
+            btnOk.Text = "完成";
+            btnOk.Radius = 10;
+            btnOk.Fill = UI.Blue;
+            btnOk.FillHot = Color.FromArgb(20, 135, 255);
+            btnOk.FillDown = Color.FromArgb(0, 98, 214);
+            btnOk.ForeColor = Color.White;
+            btnOk.SetBounds(300, 688, 104, 40);
+            btnOk.Click += delegate { Save2(); };
+            Controls.Add(btnOk);
+
+            Nob btnCancel = new Nob();
+            btnCancel.Text = "取消";
+            btnCancel.Radius = 10;
+            btnCancel.SetBounds(412, 688, 104, 40);
+            btnCancel.Click += delegate { Cancel2(); };
+            Controls.Add(btnCancel);
+
             cbSize.SelectedIndexChanged += delegate { UpdateTextFont(); };
             cbFont.SelectedIndexChanged += delegate { UpdateTextFont(); };
             cbPen.SelectedIndexChanged += delegate
             {
                 penWidth = cbPen.SelectedIndex == 0 ? 2 : (cbPen.SelectedIndex == 1 ? 4 : 7);
             };
+
+            KeyDown += delegate(object s6, KeyEventArgs e6)
+            {
+                if (e6.KeyCode == Keys.Escape) Cancel2();
+            };
+
+            Paint += delegate(object s7, PaintEventArgs e7)
+            {
+                e7.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath p = UI.Round(new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1), 14))
+                using (Pen pen = new Pen(UI.Line)) e7.Graphics.DrawPath(pen, p);
+            };
+            try { Region = new Region(UI.Round(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height), 14)); }
+            catch { }
+
             FormClosing += delegate(object s, FormClosingEventArgs e)
             {
                 if (!saved)
@@ -1159,10 +1252,41 @@ namespace PinDesk
             };
         }
 
+        /// <summary>藏起来的真下拉框，只当数据源；界面上看到的是自绘按钮 + 苹果风菜单。</summary>
+        ComboBox DataCombo(object[] items)
+        {
+            ComboBox cb = new ComboBox();
+            cb.DropDownStyle = ComboBoxStyle.DropDownList;
+            cb.FlatStyle = FlatStyle.Flat;
+            cb.Visible = false;
+            cb.Items.AddRange(items);
+            cb.SetBounds(-300, -300, 40, 20);
+            Controls.Add(cb);
+            return cb;
+        }
+
+        void DragWindow(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            Native.ReleaseCapture();
+            Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero);
+        }
+
+        void Cancel2()
+        {
+            saved = true;
+            DialogResult = DialogResult.Cancel;
+            Close();
+        }
+
         void PadPaint(object s, PaintEventArgs e)
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            if (ink != null) e.Graphics.DrawImage(ink, 0, 0);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush b = new SolidBrush(Color.White)) g.FillRectangle(b, pad.ClientRectangle);
+            if (ink != null) g.DrawImage(ink, 0, 0);
+            using (GraphicsPath p = UI.Round(new Rectangle(0, 0, pad.Width - 1, pad.Height - 1), 12))
+            using (Pen pen = new Pen(UI.Line)) g.DrawPath(pen, p);
         }
 
         void PadDown(object s, MouseEventArgs e)
@@ -1198,12 +1322,19 @@ namespace PinDesk
             try { txt.Font = new Font(fn, fs); } catch { }
         }
 
+        void UpdatePenBtn()
+        {
+            if (btnPen == null) return;
+            btnPen.Swatch = penColor;      // 白底按钮 + 右侧色点，不把整个按钮涂黑
+            btnPen.Invalidate();
+        }
+
         void UpdateBgBtn()
         {
             if (btnBg == null) return;
             Color c = bgColor != 0 ? Color.FromArgb(bgColor) : Color.White;
-            btnBg.BackColor = c;
-            btnBg.ForeColor = Wall.Lum(c) < 128 ? Color.White : Color.Black;
+            btnBg.Swatch = c;
+            btnBg.Invalidate();
         }
 
         void Save2()
@@ -1213,15 +1344,64 @@ namespace PinDesk
             ResultTransparent = cbTrans.Checked;
             int ti = cbTxt.SelectedIndex;
             ResultTextColor = ti == 4 ? customTextColor : TextStyle.FromIndex(ti);
-            ResultFontName = cbFont.SelectedItem as string;
+            ResultFontName = (cbFont.SelectedItem as string);
             if (string.IsNullOrEmpty(ResultFontName)) ResultFontName = "Microsoft YaHei UI";
             ResultBgColor = bgColor;
-            int fs;
-            if (int.TryParse(cbSize.SelectedItem == null ? "" : cbSize.SelectedItem.ToString(), out fs) && fs > 0)
-                ResultFontSize = fs;
+            int fs2;
+            if (int.TryParse(cbSize.SelectedItem == null ? "" : cbSize.SelectedItem.ToString(), out fs2) && fs2 > 0)
+                ResultFontSize = fs2;
             saved = true;
             DialogResult = DialogResult.OK;
             Close();
+        }
+    }
+
+    /// <summary>自绘下拉按钮 + 苹果风菜单的通用工厂，编辑器与面板共用一套菜单长相。</summary>
+    static class Pick
+    {
+        public static ContextMenuStrip Menu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip();
+            m.Font = new Font("Microsoft YaHei UI", 9.5f);
+            m.Renderer = new AppleMenuRenderer();
+            m.ShowImageMargin = false;
+            m.ShowCheckMargin = true;
+            m.BackColor = Color.White;
+            m.Padding = new Padding(0, 5, 0, 5);
+            m.DropShadowEnabled = true;
+            m.Opened += delegate
+            {
+                try { m.Region = new Region(UI.Round(new Rectangle(0, 0, m.Width, m.Height), 10)); }
+                catch { }
+            };
+            return m;
+        }
+
+        public static Nob Button(ComboBox cb, int x, int y, int w, int h)
+        {
+            Nob b = new Nob();
+            b.SelectStyle = true;
+            b.Radius = 8;
+            b.Font = new Font("Microsoft YaHei UI", 9f);
+            b.SetBounds(x, y, w, h);
+            b.Text = cb.SelectedIndex >= 0 ? cb.Text : "";
+            b.Click += delegate
+            {
+                if (!b.Enabled) return;
+                ContextMenuStrip m = Menu();
+                for (int i = 0; i < cb.Items.Count; i++)
+                {
+                    int idx = i;
+                    object o = cb.Items[i];
+                    ToolStripMenuItem mi = new ToolStripMenuItem(o == null ? "" : o.ToString());
+                    mi.Checked = (cb.SelectedIndex == idx);
+                    mi.Click += delegate { cb.SelectedIndex = idx; };
+                    m.Items.Add(mi);
+                }
+                m.Show(b, new Point(0, b.Height - 4));
+            };
+            cb.SelectedIndexChanged += delegate { b.Text = cb.SelectedIndex >= 0 ? cb.Text : ""; };
+            return b;
         }
     }
 
@@ -1261,6 +1441,7 @@ namespace PinDesk
         public Color FillDown = Color.FromArgb(231, 231, 236);
         public Color Edge = Color.FromArgb(0, 0, 0, 0);   // 默认不描边，描边在浅底上会显成一圈黑线
         public bool SelectStyle;                          // 下拉选择用的样式：文字靠左 + 右侧小箭头
+        public Color Swatch = Color.Empty;                // 非空时在右侧画一个色点（笔色 / 底色按钮）
         bool hot, down;
 
         public Nob()
@@ -1314,8 +1495,16 @@ namespace PinDesk
             }
             else
             {
-                TextRenderer.DrawText(g, Text, Font, rc, tc,
+                int tw = rc.Width - (Swatch != Color.Empty ? 24 : 0);
+                TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, Math.Max(1, tw), rc.Height), tc,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+            if (Swatch != Color.Empty)
+            {
+                int cx = rc.Right - 16, cy = rc.Height / 2;
+                Rectangle dot = new Rectangle(cx - 7, cy - 7, 14, 14);
+                using (SolidBrush b = new SolidBrush(Swatch)) g.FillEllipse(b, dot);
+                using (Pen pen = new Pen(Color.FromArgb(70, 0, 0, 0))) g.DrawEllipse(pen, dot);
             }
         }
     }
@@ -2503,20 +2692,7 @@ namespace PinDesk
         /// <summary>做一个苹果风格的弹出菜单：白底圆角、无边框图片栏、悬停蓝底白字。</summary>
         ContextMenuStrip MakeMenu()
         {
-            ContextMenuStrip m = new ContextMenuStrip();
-            m.Font = new Font("Microsoft YaHei UI", 9.5f);
-            m.Renderer = new AppleMenuRenderer();
-            m.ShowImageMargin = false;
-            m.ShowCheckMargin = true;
-            m.BackColor = Color.White;
-            m.Padding = new Padding(0, 5, 0, 5);
-            m.DropShadowEnabled = true;
-            m.Opened += delegate
-            {
-                try { m.Region = new Region(UI.Round(new Rectangle(0, 0, m.Width, m.Height), 10)); }
-                catch { }
-            };
-            return m;
+            return Pick.Menu();          // 和便签编辑器共用同一套苹果风菜单
         }
 
         void RefreshPicks()
