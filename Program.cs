@@ -15,8 +15,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("桌面钉板")]
 [assembly: System.Reflection.AssemblyProduct("桌面钉板")]
-[assembly: System.Reflection.AssemblyVersion("4.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.2.0")]
+[assembly: System.Reflection.AssemblyVersion("4.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.3.0")]
 
 namespace PinDesk
 {
@@ -1654,7 +1654,8 @@ namespace PinDesk
                 }
                 try
                 {
-                    ProcessStartInfo psi = new ProcessStartInfo(self);
+                    // 带 --resume：新进程会等旧进程放掉单实例锁再接管，不会被当成重复实例退掉
+                    ProcessStartInfo psi = new ProcessStartInfo(self, "--resume");
                     psi.WorkingDirectory = dir;
                     Process.Start(psi);
                 }
@@ -1681,7 +1682,7 @@ namespace PinDesk
                     "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)",
                     "if exist \"" + ExeName + "\" copy /y \"" + ExeName + "\" \"" + ExeName + ".old\" >nul 2>nul",
                     "move /y \"update.new.exe\" \"" + ExeName + "\" >nul 2>nul",
-                    "start \"\" \"" + ExeName + "\"",
+                    "start \"\" \"" + ExeName + "\" --resume",
                     "del \"%~f0\" >nul 2>nul"
                 };
                 File.WriteAllText(bat, string.Join("\r\n", lines) + "\r\n", new UTF8Encoding(false));
@@ -2878,8 +2879,21 @@ namespace PinDesk
             // 供脚本/另一台电脑直接拉新版，不弹窗、不开面板，过程写日志到 %TEMP%\pindesk_update\update.log
             if (args.Length > 0 && (args[0] == "--update" || args[0] == "/update")) { Updater.RunHeadless(); return; }
 
+            // 单实例锁。两种情形要区分：
+            //   1) 升级刚换完文件、由旧进程拉起的新进程：旧进程正在退出，必须等它放锁（--resume，等 10 秒）；
+            //   2) 用户手滑又点了一次：等 3 秒还没锁就认为老实例还活着，发个唤醒事件自己退掉。
+            // 不这么写的话，升级时新进程会比旧进程先跑到锁这里，直接被当成"重复实例"退掉——表现就是
+            //「更新完程序消失了」。
+            bool resume = args.Length > 0 && args[0] == "--resume";
+            int waitMs = resume ? 10000 : 3000;
             bool created;
             Mutex mtx = new Mutex(true, "Local\\PinDeskMutex_9a2f", out created);
+            for (int waited = 0; !created && waited < waitMs; waited += 200)
+            {
+                Thread.Sleep(200);
+                try { mtx.Dispose(); } catch { }
+                mtx = new Mutex(true, "Local\\PinDeskMutex_9a2f", out created);
+            }
             if (!created)
             {
                 try
@@ -2891,6 +2905,8 @@ namespace PinDesk
                 return;
             }
             GC.KeepAlive(mtx);
+
+            if (resume) Updater.WriteLog("升级后新进程已接管（等锁成功）");
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
