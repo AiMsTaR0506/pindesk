@@ -4,7 +4,7 @@
 
 单文件 C# WinForms 实现（`Program.cs` 一个文件即可编译，无需 NuGet、无需 Visual Studio）。
 
-**v4.1**：界面改成 macOS 风格（无边框圆角窗口 + 红黄绿交通灯 + 圆角按钮），并加了 GitHub Releases 自动升级。
+**v4.3**：界面改成 macOS 风格（无边框圆角窗口 + 红黄绿交通灯 + 圆角按钮），并加了 GitHub Releases 自动升级。
 
 ![截图](docs/screenshot.jpg)
 
@@ -96,7 +96,11 @@ GET https://api.github.com/repos/AiMsTaR0506/pindesk/releases/latest
 .\release.ps1 -Ver 4.2 -Note "修了xxx"
 ```
 
-> 体积代价：55296 → 74752 字节，**+19456 字节（19 KB，约 +35%）**，只用 System.Net 和系统自带 curl.exe，无第三方依赖。
+> 体积代价：55296 → 76288 字节，**+20992 字节（20.5 KB，约 +38%）**，只用 System.Net 和系统自带 curl.exe，无第三方依赖。
+>
+> 另外两条踩过的坑：
+> - **通道顺序**：实测国内直连 GitHub 资产常常直接 TLS 超时（不是慢，是连不上），所以直连降级成兜底，镜像优先、`--connect-timeout 8`。
+> - **单实例锁**：新进程由旧进程拉起，跑得比旧进程退出还快，会被单实例锁当成"重复实例"退掉，表现就是"更新完程序消失了"。现在新进程带 `--resume`，等锁最多 10 秒再接管；用户手滑再开一次则等 3 秒后只唤醒已有实例。
 
 ## 数据位置
 
