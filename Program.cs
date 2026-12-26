@@ -15,8 +15,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("桌面钉板")]
 [assembly: System.Reflection.AssemblyProduct("桌面钉板")]
-[assembly: System.Reflection.AssemblyVersion("4.6.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.6.0")]
+[assembly: System.Reflection.AssemblyVersion("4.7.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.7.0")]
 
 namespace PinDesk
 {
@@ -841,6 +841,49 @@ namespace PinDesk
         }
 
         static string[] fontCache;
+        static readonly string[] CjkPrefix =
+        {
+            "microsoft yahei", "microsoft jhenghei", "simsun", "nsimsun", "simhei", "kaiti",
+            "fangsong", "dengxian", "mingliu", "pmingliu", "fz", "dfkai", "lisu", "youyuan",
+            "hanyi", "source han", "noto sans cjk", "noto serif cjk", "st"
+        };
+
+        /// <summary>只留能显示中文的字体：名字是中文的，或者名字属于常见中文字体的英文名。</summary>
+        static bool IsChineseFont(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            string low = name.ToLowerInvariant();
+            if (low.Contains("-ext")) return false;                             // 扩展区字体（ExtB/ExtG…），日常中文会缺字
+            if (HasWeightSuffix(low)) return false;                             // 只留常规字重，菜单才不至于一长串
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (c >= 0x3400 && c <= 0x9FFF) return true;   // 中文名（微软雅黑 / 宋体 / 方正准圆…）
+            }
+            for (int i = 0; i < CjkPrefix.Length; i++)
+            {
+                string p = CjkPrefix[i];
+                if (p.Length <= 2) continue;                   // 两字母前缀太容易误伤，单独判断
+                if (low.StartsWith(p)) return true;
+            }
+            // 两字母前缀（方正 FZ、华文 ST、造字工房…）按“前缀+大写字母”判断
+            if (low.StartsWith("fz") || low.StartsWith("st") || low.StartsWith("df")) return true;
+            return false;
+        }
+
+        static readonly string[] WeightWords =
+        {
+            " light", " bold", " heavy", " semibold", " semilight", " medium", " black",
+            " thin", " extralight", " ultralight", " extrabold", " ultrablack", " book", " demibold", " regular"
+        };
+
+        static bool HasWeightSuffix(string low)
+        {
+            for (int i = 0; i < WeightWords.Length; i++)
+                if (low.EndsWith(WeightWords[i])) return true;
+            return false;
+        }
+
         public static string[] FontNames()
         {
             if (fontCache != null) return fontCache;
@@ -850,7 +893,9 @@ namespace PinDesk
                 foreach (FontFamily ff in FontFamily.Families)
                 {
                     string n = ff.Name;
-                    if (!string.IsNullOrEmpty(n) && !list.Contains(n)) list.Add(n);
+                    if (string.IsNullOrEmpty(n) || list.Contains(n)) continue;
+                    if (!IsChineseFont(n)) continue;
+                    list.Add(n);
                 }
             }
             catch { }
@@ -1809,18 +1854,65 @@ namespace PinDesk
         }
     }
 
-    /// <summary>下拉菜单的配色，跟着面板的浅色调走。</summary>
-    class PickColors : ProfessionalColorTable
+    /// <summary>苹果风格的弹出菜单：白底圆角、悬停蓝底白字、左侧细对勾。</summary>
+    class AppleMenuRenderer : ToolStripRenderer
     {
-        public override Color ToolStripDropDownBackground { get { return Color.White; } }
-        public override Color ImageMarginGradientBegin { get { return Color.White; } }
-        public override Color ImageMarginGradientMiddle { get { return Color.White; } }
-        public override Color ImageMarginGradientEnd { get { return Color.White; } }
-        public override Color MenuItemSelected { get { return Color.FromArgb(229, 241, 255); } }
-        public override Color MenuItemSelectedGradientBegin { get { return Color.FromArgb(229, 241, 255); } }
-        public override Color MenuItemSelectedGradientEnd { get { return Color.FromArgb(229, 241, 255); } }
-        public override Color MenuItemBorder { get { return Color.FromArgb(229, 241, 255); } }
-        public override Color MenuBorder { get { return Color.FromArgb(226, 226, 230); } }
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            using (SolidBrush b = new SolidBrush(Color.White)) e.Graphics.FillRectangle(b, e.AffectedBounds);
+        }
+
+        protected override void OnRenderImageMargin(ToolStripRenderEventArgs e) { }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+            using (GraphicsPath p = UI.Round(r, 10))
+            using (Pen pen = new Pen(Color.FromArgb(224, 224, 228))) e.Graphics.DrawPath(pen, p);
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Selected && !e.Item.Pressed) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle rc = new Rectangle(3, 1, e.Item.Width - 7, e.Item.Height - 3);
+            using (GraphicsPath p = UI.Round(rc, 5))
+            using (SolidBrush b = new SolidBrush(e.Item.Pressed ? Color.FromArgb(0, 98, 214) : UI.Blue))
+                g.FillPath(b, p);
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = e.Item.Selected ? Color.White : (e.Item.Enabled ? UI.Text : UI.Dim);
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle rc = e.ImageRectangle;
+            Color col = e.Item.Selected ? Color.White : UI.Blue;
+            using (Pen pen = new Pen(col, 1.8f))
+            {
+                pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
+                pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                g.DrawLines(pen, new Point[]
+                {
+                    new Point(rc.Left + 4, rc.Top + rc.Height / 2),
+                    new Point(rc.Left + 7, rc.Bottom - 4),
+                    new Point(rc.Right - 3, rc.Top + 4)
+                });
+            }
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            using (Pen pen = new Pen(Color.FromArgb(232, 232, 236)))
+                e.Graphics.DrawLine(pen, 8, e.Item.Height / 2, e.Item.Width - 8, e.Item.Height / 2);
+        }
     }
 
     /// <summary>圆角白底输入框底托：不描边，避免出现一圈黑线。</summary>
@@ -2212,7 +2304,7 @@ namespace PinDesk
             tray.Icon = SystemIcons.Application;
             tray.Text = "桌面钉板";
             tray.Visible = true;
-            trayMenu = new ContextMenuStrip();
+            trayMenu = MakeMenu();
             trayMenu.Items.Add("显示面板", null, delegate { ShowFromTray(); });
             trayMenu.Items.Add("检查更新", null, delegate { if (CheckUpdate != null) CheckUpdate(this, EventArgs.Empty); });
             trayMenu.Items.Add("退出程序", null, delegate
@@ -2393,16 +2485,11 @@ namespace PinDesk
             b.Click += delegate
             {
                 if (!b.Enabled) return;
-                ContextMenuStrip m = new ContextMenuStrip();
-                m.Font = new Font("Microsoft YaHei UI", 9.5f);
-                m.ShowImageMargin = false;
-                m.BackColor = Color.White;
-                m.Renderer = new ToolStripProfessionalRenderer(new PickColors());
+                ContextMenuStrip m = MakeMenu();
                 for (int i = 0; i < cb.Items.Count; i++)
                 {
                     int idx = i;
                     ToolStripMenuItem mi = new ToolStripMenuItem(cb.Items[i].ToString());
-                    mi.ForeColor = UI.Text;
                     mi.Checked = (cb.SelectedIndex == idx);
                     mi.Click += delegate { cb.SelectedIndex = idx; };
                     m.Items.Add(mi);
@@ -2411,6 +2498,25 @@ namespace PinDesk
             };
             Controls.Add(b);
             return b;
+        }
+
+        /// <summary>做一个苹果风格的弹出菜单：白底圆角、无边框图片栏、悬停蓝底白字。</summary>
+        ContextMenuStrip MakeMenu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip();
+            m.Font = new Font("Microsoft YaHei UI", 9.5f);
+            m.Renderer = new AppleMenuRenderer();
+            m.ShowImageMargin = false;
+            m.ShowCheckMargin = true;
+            m.BackColor = Color.White;
+            m.Padding = new Padding(0, 5, 0, 5);
+            m.DropShadowEnabled = true;
+            m.Opened += delegate
+            {
+                try { m.Region = new Region(UI.Round(new Rectangle(0, 0, m.Width, m.Height), 10)); }
+                catch { }
+            };
+            return m;
         }
 
         void RefreshPicks()
