@@ -4,6 +4,12 @@
 
 单文件 C# WinForms 实现（`Program.cs` 一个文件即可编译，无需 NuGet、无需 Visual Studio）。
 
+![截图](docs/screenshot.jpg)
+
+便签可以做出这种「文字直接浮在壁纸上」的透明效果：
+
+![透明底便签](docs/transparent.jpg)
+
 ## 功能
 
 | 能力 | 说明 |
