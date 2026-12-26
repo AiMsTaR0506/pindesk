@@ -15,8 +15,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("桌面钉板")]
 [assembly: System.Reflection.AssemblyProduct("桌面钉板")]
-[assembly: System.Reflection.AssemblyVersion("4.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("4.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("4.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("4.2.0")]
 
 namespace PinDesk
 {
@@ -1480,29 +1480,35 @@ namespace PinDesk
             catch { }
             try { if (File.Exists(part)) File.Delete(part); } catch { }
 
+            // 通道顺序：先镜像、直连放最后。
+            // 实测国内直连 GitHub 资产经常直接 TLS 超时（不是慢，是连不上），
+            // 放第一条每次都要白等十几秒，所以降级成兜底。
             List<string[]> tries = new List<string[]>();
-            tries.Add(new string[] { "GitHub直连", url, "60" });
             foreach (string m in Mirrors)
             {
                 string host = m.Replace("https://", "").TrimEnd('/');
-                tries.Add(new string[] { host, m + url, "16" });
+                tries.Add(new string[] { host, m + url, "6" });
             }
+            tries.Add(new string[] { "GitHub直连", url, "6" });
 
             foreach (string[] t in tries)
             {
                 try { if (File.Exists(part)) File.Delete(part); } catch { }
-                int minKb = 16;
+                int minKb = 6;
                 int.TryParse(t[2], out minKb);
+                WriteLog("下载尝试 " + t[0]);
                 if (TryCurl(t[1], part, minKb))
                 {
                     try
                     {
                         if (File.Exists(dest)) File.Delete(dest);
                         File.Move(part, dest);
+                        WriteLog("下载成功，通道 " + t[0] + "，字节 " + new FileInfo(dest).Length);
                         return true;
                     }
-                    catch { }
+                    catch (Exception ex) { WriteLog("改名失败：" + ex.Message); }
                 }
+                else WriteLog("通道 " + t[0] + " 失败");
             }
 
             try { if (File.Exists(part)) File.Delete(part); } catch { }
@@ -1535,20 +1541,27 @@ namespace PinDesk
         {
             try
             {
-                string args = "-L --retry 1 --retry-delay 2 --connect-timeout 15 --max-time 1800 "
+                string args = "-L --retry 1 --retry-delay 2 --connect-timeout 8 --max-time 1800 "
                     + "--speed-limit " + (minKb * 1024) + " --speed-time 20 -sS -o \"" + part + "\" \"" + url + "\"";
                 ProcessStartInfo psi = new ProcessStartInfo("curl.exe", args);
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 using (Process p = Process.Start(psi))
                 {
-                    if (p == null) return false;
-                    if (!p.WaitForExit(1800000)) { try { p.Kill(); } catch { } return false; }
-                    if (p.ExitCode != 0) return false;
+                    if (p == null) { WriteLog("  curl 起不来"); return false; }
+                    if (!p.WaitForExit(1800000)) { try { p.Kill(); } catch { } WriteLog("  curl 超时被杀"); return false; }
+                    if (p.ExitCode != 0) { WriteLog("  curl 退出码 " + p.ExitCode); return false; }
                 }
-                return SizeOk(part);
+                if (!SizeOk(part))
+                {
+                    long len = 0;
+                    try { len = new FileInfo(part).Length; } catch { }
+                    WriteLog("  字节数不符：拿到 " + len + "，应为 " + LatestSize);
+                    return false;
+                }
+                return true;
             }
-            catch { return false; }
+            catch (Exception ex) { WriteLog("  curl 异常：" + ex.Message); return false; }
         }
 
         static bool TryHttp(string url, string part)
@@ -1574,45 +1587,45 @@ namespace PinDesk
             catch { return false; }
         }
 
+        /// <summary>升级日志固定写这里，界面报错和 --update 都往同一个文件记。</summary>
+        public static string LogPath
+        {
+            get { return System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pindesk_update", "update.log"); }
+        }
+
+        public static void WriteLog(string msg)
+        {
+            try
+            {
+                string f = LogPath;
+                string d = System.IO.Path.GetDirectoryName(f);
+                if (!Directory.Exists(d)) Directory.CreateDirectory(d);
+                File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + msg + "\r\n", new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
         /// <summary>无界面升级（--update）：查 → 下 → 换 → 重启，过程写日志。返回是否真的换了。</summary>
         public static bool RunHeadless()
         {
-            string lf;
-            try
-            {
-                string d = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pindesk_update");
-                if (!Directory.Exists(d)) Directory.CreateDirectory(d);
-                lf = System.IO.Path.Combine(d, "update.log");
-            }
-            catch { lf = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pindesk_update.log"); }
-
-            WriteLog(lf, "==== 无界面升级开始 当前 v" + Ver + " ====");
+            WriteLog("==== 无界面升级开始 当前 v" + Ver + " ====");
 
             string err = "";
-            if (!Check(out err)) { WriteLog(lf, "检查失败：" + err); return false; }
-            if (NoRelease) { WriteLog(lf, "仓库还没有 Release"); return false; }
-            if (!IsNewer(LatestTag, Ver)) { WriteLog(lf, "已是最新，远端 " + LatestTag); return false; }
-            if (LatestExeUrl.Length == 0) { WriteLog(lf, "Release " + LatestTag + " 没挂 " + AssetName); return false; }
+            if (!Check(out err)) { WriteLog("检查失败：" + err); return false; }
+            if (NoRelease) { WriteLog("仓库还没有 Release"); return false; }
+            if (!IsNewer(LatestTag, Ver)) { WriteLog("已是最新，远端 " + LatestTag); return false; }
+            if (LatestExeUrl.Length == 0) { WriteLog("Release " + LatestTag + " 没挂 " + AssetName); return false; }
 
-            WriteLog(lf, "发现新版本 " + LatestTag + "（" + (LatestSize > 0 ? LatestSize + " 字节" : "字节数未知") + "），开始下载");
+            WriteLog("发现新版本 " + LatestTag + "（" + (LatestSize > 0 ? LatestSize + " 字节" : "字节数未知") + "），开始下载");
             string dest = TempExe;
-            if (!Download(LatestExeUrl, dest)) { WriteLog(lf, "下载失败：所有通道都没成功"); return false; }
+            if (!Download(LatestExeUrl, dest)) { WriteLog("下载失败：所有通道都没成功"); return false; }
             long got = 0;
             try { got = new FileInfo(dest).Length; } catch { }
-            WriteLog(lf, "下载完成 " + got + " 字节");
+            WriteLog("下载完成 " + got + " 字节");
 
-            if (!InstallAndRestart(dest, out err)) { WriteLog(lf, "替换失败：" + err); return false; }
-            WriteLog(lf, "已替换并启动新版本 " + LatestTag);
+            if (!InstallAndRestart(dest, out err)) { WriteLog("替换失败：" + err); return false; }
+            WriteLog("已替换并启动新版本 " + LatestTag);
             return true;
-        }
-
-        static void WriteLog(string file, string msg)
-        {
-            try
-            {
-                File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + msg + "\r\n", new UTF8Encoding(false));
-            }
-            catch { }
         }
 
         /// <summary>自身改名备份 → 新文件放回原路径 → 启动新版本。中途失败回滚；改名失败才用 bat 兜底。</summary>
@@ -2282,6 +2295,7 @@ namespace PinDesk
                     }
 
                     Panel.HideToTrayPublic();
+                    Updater.WriteLog("==== 界面内升级开始 当前 v" + Updater.Ver + "，目标 " + tag + " ====");
                     Thread dl = new Thread(delegate()
                     {
                         string dest = Updater.TempExe;
@@ -2290,14 +2304,19 @@ namespace PinDesk
                         {
                             if (!got)
                             {
-                                MessageBox.Show(Panel, "下载失败，稍后再试，或去发布页手动下载。", "桌面钉板",
-                                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                                Updater.WriteLog("界面内升级：下载失败");
+                                DialogResult go = MessageBox.Show(Panel,
+                                    "下载失败：4 条通道都没成功。\r\n\r\n详细日志：\r\n" + Updater.LogPath
+                                    + "\r\n\r\n现在打开发布页手动下载？",
+                                    "桌面钉板", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                                if (go == DialogResult.Yes) { try { Process.Start(Updater.ReleasesUrl); } catch { } }
                                 Panel.ShowFromTray();
                                 return;
                             }
                             string e2 = "";
                             if (Updater.InstallAndRestart(dest, out e2))
                             {
+                                Updater.WriteLog("界面内升级：已替换并启动 " + tag);
                                 ExitApp();
                             }
                             else

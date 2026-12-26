@@ -1,4 +1,4 @@
-# 一键发版（照知鸟学习助手那套）：
+﻿# 一键发版（照知鸟学习助手那套）：
 #   改 Program.cs 里的程序集版本号 -> 编译 -> 提交推送 -> 建 GitHub Release -> 上传 pindesk.exe
 # 用法：
 #   .\release.ps1 -Ver 4.2 -Note "修了xxx"
